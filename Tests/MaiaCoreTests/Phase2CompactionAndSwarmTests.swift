@@ -601,8 +601,10 @@ struct Phase2CompactionAndSwarmTests {
         #expect(summary.coder.turnCount >= 6)
         #expect(summary.filesWrittenByCoder.contains("backend/api.txt"))
         #expect(summary.filesWrittenByCoder.contains("frontend/ui.txt"))
-        #expect(runMetrics.fileAttributions.contains(where: { $0.workerID == "worker-1" && $0.path == "backend/api.txt" }))
-        #expect(runMetrics.fileAttributions.contains(where: { $0.workerID == "worker-2" && $0.path == "frontend/ui.txt" }))
+        let hasWorker1Attribution = runMetrics.fileAttributions.contains { $0.workerID == "worker-1" && $0.path == "backend/api.txt" }
+        let hasWorker2Attribution = runMetrics.fileAttributions.contains { $0.workerID == "worker-2" && $0.path == "frontend/ui.txt" }
+        #expect(hasWorker1Attribution)
+        #expect(hasWorker2Attribution)
 
         _ = try runMetrics.writeLedger(to: workspace)
         let archived = StudioRunMetrics.loadRunHistory(from: workspace)
