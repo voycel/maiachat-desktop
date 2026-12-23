@@ -3809,20 +3809,6 @@ public actor LocalAgentLoopRunner {
                 let outputBox = OSAllocatedUnfairLock<Data>(initialState: Data())
                 let maxCapturedBytes = 256 * 1024
 
-                readHandle.readabilityHandler = { handle in
-                    let chunk = handle.availableData
-                    if chunk.isEmpty {
-                        handle.readabilityHandler = nil
-                        return
-                    }
-                    outputBox.withLock { data in
-                        if data.count < maxCapturedBytes {
-                            let remaining = maxCapturedBytes - data.count
-                            data.append(chunk.prefix(remaining))
-                        }
-                    }
-                }
-
                 let exitSem = DispatchSemaphore(value: 0)
                 process.terminationHandler = { _ in
                     exitSem.signal()
@@ -3831,13 +3817,30 @@ public actor LocalAgentLoopRunner {
                 do {
                     try process.run()
                 } catch {
-                    readHandle.readabilityHandler = nil
                     try? readHandle.close()
                     continuation.resume(returning: (-1, error.localizedDescription))
                     return
                 }
 
                 try? pipe.fileHandleForWriting.close()
+
+                // Drain stdout/stderr concurrently on a single dedicated reader so large outputs
+                // (>64 KB macOS pipe buffer) never deadlock and no in-flight chunk is dropped on exit.
+                let readerGroup = DispatchGroup()
+                readerGroup.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { readerGroup.leave() }
+                    while true {
+                        let chunk = (try? readHandle.read(upToCount: 16 * 1024)) ?? Data()
+                        if chunk.isEmpty { break }
+                        outputBox.withLock { data in
+                            if data.count < maxCapturedBytes {
+                                let remaining = maxCapturedBytes - data.count
+                                data.append(chunk.prefix(remaining))
+                            }
+                        }
+                    }
+                }
 
                 var timedOut = false
                 if exitSem.wait(timeout: .now() + effectiveTimeout) == .timedOut {
@@ -3850,21 +3853,12 @@ public actor LocalAgentLoopRunner {
                         kill(pid, SIGKILL)
                         _ = exitSem.wait(timeout: .now() + 1.0)
                     }
+                    try? readHandle.close()
+                    _ = readerGroup.wait(timeout: .now() + 1.0)
+                } else {
+                    readerGroup.wait()
+                    try? readHandle.close()
                 }
-
-                readHandle.readabilityHandler = nil
-                if !timedOut {
-                    let tail = readHandle.readDataToEndOfFile()
-                    if !tail.isEmpty {
-                        outputBox.withLock { data in
-                            if data.count < maxCapturedBytes {
-                                let remaining = maxCapturedBytes - data.count
-                                data.append(tail.prefix(remaining))
-                            }
-                        }
-                    }
-                }
-                try? readHandle.close()
 
                 let captured = outputBox.withLock { String(decoding: $0, as: UTF8.self) }
                 if timedOut {
