@@ -6,7 +6,9 @@ import PackageDescription
 let commandLineToolsTestingFramework = "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
 let commandLineToolsTestingMacros = "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib"
 let commandLineToolsTestingInterop = "/Library/Developer/CommandLineTools/usr/lib"
-let useCommandLineToolsTesting = FileManager.default.fileExists(atPath: commandLineToolsTestingMacros)
+let hasXcodeInstalled = FileManager.default.fileExists(atPath: "/Applications/Xcode.app/Contents/Developer")
+let useCommandLineToolsTesting = !hasXcodeInstalled
+    && FileManager.default.fileExists(atPath: commandLineToolsTestingMacros)
 
 let testSwiftSettings: [SwiftSetting] = useCommandLineToolsTesting
     ? [.unsafeFlags(["-Xfrontend", "-load-plugin-library", "-Xfrontend", commandLineToolsTestingMacros])]

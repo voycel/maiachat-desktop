@@ -235,7 +235,12 @@ struct SecretRequestCardView: View {
                     body: ["action": "submit", "values": payload]
                 )
                 values = [:]
-                let names = (reply.outcome?.added ?? []) + (reply.outcome?.updated ?? []) + (reply.outcome?.unchanged ?? [])
+                var names: [String] = []
+                if let outcome = reply.outcome {
+                    names.append(contentsOf: outcome.added ?? [])
+                    names.append(contentsOf: outcome.updated ?? [])
+                    names.append(contentsOf: outcome.unchanged ?? [])
+                }
                 let list = names.isEmpty ? request.variables.map(\.name).joined(separator: ", ") : names.joined(separator: ", ")
                 onResolved("Saved secrets (\(list)) securely to \(request.destinationLabel). Values were not added to the chat transcript.")
             } catch {
