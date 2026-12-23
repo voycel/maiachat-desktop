@@ -1,0 +1,453 @@
+import AppKit
+import Foundation
+import MaiaCore
+import Observation
+
+/// Live streaming output session for 1-click engine updates or installs.
+struct EngineActionLog: Identifiable {
+    enum Kind: String {
+        case update = "Update"
+        case install = "Install"
+    }
+
+    let id = UUID()
+    let kind: Kind
+    let descriptor: EngineDescriptor
+    let command: String
+    let releaseURL: URL?
+    var lines: [String]
+    var isRunning: Bool
+    var finishedSuccessfully: Bool?
+}
+
+/// Main-actor observable store wrapping `LocalEngineScanner`, `EngineUpdateChecker`,
+/// `LocalEngineController`, and `MacMemoryTelemetry` for all 13 Apple Silicon engines.
+@Observable @MainActor
+final class LocalEngineStore {
+    private(set) var engines: [EngineStatus] = EngineDescriptor.all.map {
+        EngineStatus(descriptor: $0, isInstalled: false, state: .idle)
+    }
+    private(set) var models: [LocalModelEntry] = []
+    private(set) var memory: MacMemorySnapshot = MacMemoryTelemetry.sample()
+    private(set) var updates: [EngineID: EngineUpdateStatus] = [:]
+    private(set) var engineLogs: [EngineID: [EngineLogEntry]] = [:]
+    private(set) var busyEngineIDs: Set<EngineID> = []
+    private(set) var isScanning = false
+    private(set) var isScanningExternalVolume = false
+    private(set) var didScanExternalVolume = false
+    private(set) var isCheckingUpdates = false
+    private(set) var lastScanDate: Date?
+    var actionLog: EngineActionLog?
+    var notice: String?
+    var error: String?
+
+    @ObservationIgnored let scanner = LocalEngineScanner()
+    @ObservationIgnored let updateChecker = EngineUpdateChecker()
+    @ObservationIgnored let controller: LocalEngineController
+    @ObservationIgnored private var monitorTask: Task<Void, Never>?
+    @ObservationIgnored private var actionTask: Task<Void, Never>?
+    @ObservationIgnored private var logStreams: [EngineID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var hasStarted = false
+
+    init() {
+        self.controller = LocalEngineController(scanner: scanner)
+    }
+
+    // MARK: - Derived Telemetry
+
+    var liveEngines: [EngineStatus] {
+        engines.filter(\.isLive)
+    }
+
+    var liveCount: Int {
+        engines.count { $0.isLive }
+    }
+
+    var installedCount: Int {
+        engines.count { $0.isInstalled }
+    }
+
+    var availableUpdateCount: Int {
+        updates.values.count { $0.hasUpdate }
+    }
+
+    var draftModels: [LocalModelEntry] {
+        models.filter(\.isDraftModel)
+    }
+
+    func status(for id: EngineID) -> EngineStatus? {
+        engines.first { $0.id == id }
+    }
+
+    func updateStatus(for id: EngineID) -> EngineUpdateStatus? {
+        updates[id]
+    }
+
+    /// Returns false for embedding, reranker, audio, image, or draft utility models so Code Studio
+    /// never auto-selects an embedding model as the default chat/coding route.
+    static func isChatCapableModelID(_ modelID: String) -> Bool {
+        LocalModelEntry.isChatCapableModelID(modelID)
+    }
+
+    static func isBrowserDownloadInstall(_ descriptor: EngineDescriptor) -> Bool {
+        guard let cmd = descriptor.installCommand?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return true
+        }
+        return cmd.hasPrefix("open ")
+    }
+
+    static func browserDownloadURL(for descriptor: EngineDescriptor) -> URL {
+        if let cmd = descriptor.installCommand?.trimmingCharacters(in: .whitespacesAndNewlines),
+           cmd.hasPrefix("open "),
+           let url = URL(string: String(cmd.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return url
+        }
+        return descriptor.repoURL ?? descriptor.websiteURL
+    }
+
+    func defaultModelID(for engine: EngineStatus) -> String {
+        if let preferred = LocalEngineController.preferredChatModelID(for: engine) {
+            return preferred
+        }
+        if let loadedChat = engine.loadedModelIDs.first(where: Self.isChatCapableModelID) {
+            return loadedChat
+        }
+        if let availChat = engine.availableModelIDs.first(where: Self.isChatCapableModelID) {
+            return availChat
+        }
+        if let diskChat = models.first(where: {
+            $0.compatibleEngines.contains(engine.id) && !$0.isDraftModel && Self.isChatCapableModelID($0.name)
+        }) {
+            return diskChat.id
+        }
+        return "default"
+    }
+
+    // MARK: - Monitoring & Scanning
+
+    func startBackgroundMonitoring() {
+        guard !hasStarted else { return }
+        hasStarted = true
+        Task {
+            await rescan()
+            await checkUpdates(forceRefresh: false)
+        }
+        monitorTask?.cancel()
+        monitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled, let self else { return }
+                self.memory = MacMemoryTelemetry.sample()
+            }
+        }
+    }
+
+    /// Progressive two-stage scan:
+    /// 1) Probes all 13 local engines + live HTTP APIs (~0.4s) and publishes engines + live API models immediately.
+    /// 2) Indexes Internal SSD `~/AI-Models/` (and optionally external volumes only when explicitly requested).
+    func rescan(includeExternalVolumes: Bool = false) async {
+        guard !isScanning else { return }
+        isScanning = true
+        if includeExternalVolumes { isScanningExternalVolume = true }
+        defer {
+            isScanning = false
+            isScanningExternalVolume = false
+        }
+
+        let managed = await controller.managedEngineIDs()
+        let scannedEngines = await scanner.scanEngines(managedEngineIDs: managed)
+        engines = scannedEngines
+        memory = MacMemoryTelemetry.sample()
+        if models.isEmpty {
+            let liveOnly = Self.quickLiveAPIModels(from: scannedEngines)
+            if !liveOnly.isEmpty { models = liveOnly }
+        }
+
+        let scannedModels = await scanner.scanModels(
+            liveEngines: scannedEngines,
+            includeExternalVolumes: includeExternalVolumes
+        )
+        models = scannedModels
+        memory = MacMemoryTelemetry.sample()
+        lastScanDate = Date()
+        if includeExternalVolumes {
+            didScanExternalVolume = true
+            notice = "Indexed \(scannedModels.count) models across Internal SSD and External Drives"
+        }
+    }
+
+    func scanExternalM2HDD() async {
+        await rescan(includeExternalVolumes: true)
+    }
+
+    private static func quickLiveAPIModels(from engines: [EngineStatus]) -> [LocalModelEntry] {
+        var out: [LocalModelEntry] = []
+        var seen = Set<String>()
+        for engine in engines where engine.isLive {
+            for modelID in engine.loadedModelIDs + engine.availableModelIDs {
+                guard seen.insert("\(engine.id.rawValue)::\(modelID)").inserted else { continue }
+                let loaded = engine.loadedModelIDs.contains(modelID)
+                let format: LocalModelFormat = engine.id == .ollama ? .ollama : (engine.id == .llamaCpp ? .gguf : .mlx)
+                out.append(LocalModelEntry(
+                    id: modelID,
+                    name: modelID,
+                    path: modelID,
+                    sizeBytes: 0,
+                    format: format,
+                    storageLocation: .engineManaged,
+                    quantization: LocalEngineScanner.detectQuantization(from: modelID),
+                    compatibleEngines: [engine.id],
+                    isLoaded: loaded,
+                    activeEngineID: loaded ? engine.id : nil,
+                    isDraftModel: !isChatCapableModelID(modelID) && modelID.lowercased().contains("dflash")
+                ))
+            }
+        }
+        return out
+    }
+
+    func checkUpdates(forceRefresh: Bool = true) async {
+        guard !isCheckingUpdates else { return }
+        isCheckingUpdates = true
+        defer { isCheckingUpdates = false }
+        let installed = engines.filter(\.isInstalled)
+        guard !installed.isEmpty else { return }
+        let checked = await updateChecker.checkAll(statuses: installed, forceRefresh: forceRefresh)
+        for (id, status) in checked {
+            updates[id] = status
+        }
+        if forceRefresh {
+            let count = availableUpdateCount
+            notice = count == 0
+                ? "All \(installed.count) installed engines are up to date"
+                : "\(count) engine \(count == 1 ? "update" : "updates") available"
+        }
+    }
+
+    // MARK: - Engine Lifecycle
+
+    @discardableResult
+    func startEngine(
+        _ descriptor: EngineDescriptor,
+        model: LocalModelEntry? = nil,
+        options: AccelerationOptions = .balanced
+    ) async -> EngineStatus? {
+        guard !UnifiedMemoryCoordinator.shared.rendering else {
+            error = UnifiedMemoryCoordinator.busyMessage
+            return nil
+        }
+        busyEngineIDs.insert(descriptor.id)
+        error = nil
+        defer { busyEngineIDs.remove(descriptor.id) }
+        subscribeToLogs(for: descriptor.id)
+        do {
+            let status = try await controller.startEngine(descriptor, model: model, options: options)
+            await rescan()
+            await refreshLogs(for: descriptor.id)
+            if status.isLive {
+                notice = "\(descriptor.displayName) running on :\(status.effectivePort)"
+            } else {
+                notice = "Started \(descriptor.displayName)"
+            }
+            return status
+        } catch {
+            self.error = error.localizedDescription
+            await refreshLogs(for: descriptor.id)
+            return nil
+        }
+    }
+
+    func stopEngine(_ engineID: EngineID) async {
+        busyEngineIDs.insert(engineID)
+        error = nil
+        defer { busyEngineIDs.remove(engineID) }
+        do {
+            try await controller.stopEngine(engineID)
+            await rescan()
+            await refreshLogs(for: engineID)
+            notice = "Stopped \(EngineDescriptor.descriptor(for: engineID).displayName)"
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func loadModel(
+        _ model: LocalModelEntry,
+        on engineID: EngineID,
+        options: AccelerationOptions = .balanced
+    ) async -> Bool {
+        guard !UnifiedMemoryCoordinator.shared.rendering else {
+            error = UnifiedMemoryCoordinator.busyMessage
+            return false
+        }
+        busyEngineIDs.insert(engineID)
+        error = nil
+        defer { busyEngineIDs.remove(engineID) }
+        subscribeToLogs(for: engineID)
+        do {
+            try await controller.loadModel(model, on: engineID, options: options)
+            await rescan()
+            await refreshLogs(for: engineID)
+            notice = "Loaded \(model.name) on \(EngineDescriptor.descriptor(for: engineID).displayName)"
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            await refreshLogs(for: engineID)
+            return false
+        }
+    }
+
+    func unloadModel(_ modelID: String, on engineID: EngineID) async {
+        busyEngineIDs.insert(engineID)
+        error = nil
+        defer { busyEngineIDs.remove(engineID) }
+        do {
+            try await controller.unloadModel(modelID, on: engineID)
+            await rescan()
+            await refreshLogs(for: engineID)
+            notice = "Unloaded \(modelID)"
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    // MARK: - Updates & CLI Bridging
+
+    func updateEngine(_ engineID: EngineID) {
+        runUpdate(for: EngineDescriptor.descriptor(for: engineID))
+    }
+
+    func runUpdate(for descriptor: EngineDescriptor) {
+        actionTask?.cancel()
+        let releaseURL = updates[descriptor.id]?.releaseURL ?? descriptor.repoURL ?? descriptor.websiteURL
+        actionLog = EngineActionLog(
+            kind: .update,
+            descriptor: descriptor,
+            command: descriptor.updateCommand,
+            releaseURL: releaseURL,
+            lines: [],
+            isRunning: true,
+            finishedSuccessfully: nil
+        )
+        busyEngineIDs.insert(descriptor.id)
+        actionTask = Task { [weak self] in
+            guard let self else { return }
+            let stream = await self.controller.runUpdate(for: descriptor)
+            var succeeded = true
+            for await line in stream {
+                if Task.isCancelled { break }
+                self.actionLog?.lines.append(line)
+                if line.contains("exited with status") || line.contains("launch error") {
+                    succeeded = false
+                }
+            }
+            self.actionLog?.isRunning = false
+            self.actionLog?.finishedSuccessfully = succeeded
+            self.busyEngineIDs.remove(descriptor.id)
+            await self.rescan()
+            await self.checkUpdates(forceRefresh: true)
+        }
+    }
+
+    func runInstall(for descriptor: EngineDescriptor) {
+        if Self.isBrowserDownloadInstall(descriptor) {
+            let url = Self.browserDownloadURL(for: descriptor)
+            NSWorkspace.shared.open(url)
+            notice = "Opened \(descriptor.displayName) download page"
+            return
+        }
+        actionTask?.cancel()
+        let cmd = descriptor.installCommand ?? "open \(descriptor.websiteURL.absoluteString)"
+        let releaseURL = descriptor.repoURL ?? descriptor.websiteURL
+        actionLog = EngineActionLog(
+            kind: .install,
+            descriptor: descriptor,
+            command: cmd,
+            releaseURL: releaseURL,
+            lines: [],
+            isRunning: true,
+            finishedSuccessfully: nil
+        )
+        busyEngineIDs.insert(descriptor.id)
+        actionTask = Task { [weak self] in
+            guard let self else { return }
+            let stream = await self.controller.runInstall(for: descriptor)
+            var succeeded = true
+            for await line in stream {
+                if Task.isCancelled { break }
+                self.actionLog?.lines.append(line)
+                if line.contains("exited with status") || line.contains("launch error") {
+                    succeeded = false
+                }
+            }
+            self.actionLog?.isRunning = false
+            self.actionLog?.finishedSuccessfully = succeeded
+            self.busyEngineIDs.remove(descriptor.id)
+            await self.rescan()
+            await self.checkUpdates(forceRefresh: false)
+        }
+    }
+
+    func cancelActiveAction() {
+        actionTask?.cancel()
+        actionTask = nil
+        if let id = actionLog?.descriptor.id {
+            busyEngineIDs.remove(id)
+        }
+        actionLog?.isRunning = false
+    }
+
+    func launchExternalCLI(
+        _ cli: ExternalCodingCLI,
+        workspace: URL,
+        engine: EngineStatus,
+        modelID: String
+    ) async {
+        error = nil
+        do {
+            _ = try await controller.launchExternalCLI(
+                cli,
+                workspace: workspace,
+                engine: engine,
+                modelID: modelID,
+                openInTerminal: true
+            )
+            notice = "Launched \(cli.displayName) on \(engine.descriptor.displayName) (:\(engine.effectivePort))"
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    // MARK: - Logs
+
+    func subscribeToLogs(for engineID: EngineID) {
+        guard logStreams[engineID] == nil else { return }
+        logStreams[engineID] = Task { [weak self] in
+            guard let self else { return }
+            let stream = await self.controller.logStream(for: engineID)
+            for await entry in stream {
+                if Task.isCancelled { break }
+                var list = self.engineLogs[engineID] ?? []
+                if !list.contains(where: { $0.id == entry.id }) {
+                    list.append(entry)
+                    if list.count > 400 { list.removeFirst(list.count - 400) }
+                    self.engineLogs[engineID] = list
+                }
+            }
+        }
+    }
+
+    func refreshLogs(for engineID: EngineID) async {
+        engineLogs[engineID] = await controller.logs(for: engineID)
+    }
+
+    func clearLogs(for engineID: EngineID) async {
+        await controller.clearLogs(for: engineID)
+        engineLogs[engineID] = []
+    }
+
+    func stopAllManaged() async {
+        await controller.stopAllManagedEngines()
+    }
+}

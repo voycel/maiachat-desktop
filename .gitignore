@@ -1,0 +1,29 @@
+# Swift Package Manager & Xcode
+.build/
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+Package.resolved
+
+# Build artifacts & release packages
+dist/
+*.dmg
+*.pkg
+*.app/
+
+# macOS & editor noise
+.DS_Store
+.AppleDouble
+.LSOverride
+*.swp
+*.swo
+*~
+
+# Local environment & signing keys (never commit)
+.env
+.env.*
+*.raw
+*.pem
+*.p12
+*.mobileprovision

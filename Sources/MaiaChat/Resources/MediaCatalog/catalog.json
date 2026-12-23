@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "releases": [
+    {
+      "engine": "MFLUX",
+      "platform": "macOS-arm64",
+      "lockSHA256": "bc0dff5b557e56e214d1591930cecfc75ae2f1175f74a578b0650ec80ee4b990",
+      "version": "0.25.0",
+      "rollback": "0.24.0"
+    },
+    {
+      "engine": "MFLUX",
+      "platform": "macOS-arm64",
+      "lockSHA256": "f4dd995d3ff859032585f1c79ebeb7df14cc6f1181b6f27e4ffb6e2fb1a83fd9",
+      "version": "0.24.0"
+    },
+    {
+      "engine": "stable-diffusion.cpp",
+      "platform": "macOS-arm64",
+      "version": "master-1278-f5917dd",
+      "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1278-f5917dd/sd-master-f5917dd-bin-Darwin-macOS-26.7.3-arm64.zip",
+      "sha256": "05071a13729682d422b4b7db38640715442d67c74b4dce0fd2d3a03729f145a7",
+      "rollback": "master-1277-43b13fd"
+    },
+    {
+      "engine": "stable-diffusion.cpp",
+      "platform": "macOS-arm64",
+      "version": "master-1277-43b13fd",
+      "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1277-43b13fd/sd-master-43b13fd-bin-Darwin-macOS-26.7.3-arm64.zip",
+      "sha256": "6cd3befbbb5813612139b8606fddfe08c2c41b48513490f1f877c04be09e96eb"
+    },
+    {
+      "engine": "ComfyUI",
+      "platform": "macOS-arm64",
+      "lockSHA256": "61c0efd9fb1dacec5e305528493be9628284cd5fde7cd3b76492fa0aebcc510f",
+      "version": "v0.49.0",
+      "url": "https://codeload.github.com/Comfy-Org/ComfyUI/zip/refs/tags/v0.49.0",
+      "sha256": "3829385cb48a0b4c297dbdc2e0421bd62372631a1912521eb08e111e4f58ccad",
+      "rollback": "v0.48.0"
+    },
+    {
+      "engine": "ComfyUI",
+      "platform": "macOS-arm64",
+      "lockSHA256": "96e7f4b43d0a93846eb023530ac2924f497757ab5d6d5ebc99506e60d1af6e34",
+      "version": "v0.48.0",
+      "url": "https://codeload.github.com/Comfy-Org/ComfyUI/zip/refs/tags/v0.48.0",
+      "sha256": "2bfeb44861a0872d944feae0a508435fb708c5f28f3dc45f2999b994426ab68a"
+    },
+    {
+      "engine": "Diffusers",
+      "platform": "macOS-arm64",
+      "lockSHA256": "6fce02dcc350f4ae0aa118388426d22ffa17c74395dc12e852518898cd96c424",
+      "version": "0.43.0",
+      "rollback": "0.42.0"
+    },
+    {
+      "engine": "Diffusers",
+      "platform": "macOS-arm64",
+      "lockSHA256": "03411613099366077c82a69d40e42f9c683d55cc8fd737d44ecc02dd5924f35f",
+      "version": "0.42.0"
+    },
+    {
+      "engine": "mlx-video",
+      "platform": "macOS-arm64",
+      "version": "2026.5.13",
+      "url": "https://codeload.github.com/Blaizzy/mlx-video/zip/87db56a51758fefb748a359b90a5283bb8ba4837",
+      "sha256": "1dc0bcde93e01b6a6c6ef10709cbc53fe97ed24166995bc8eb64c8effd382c2c",
+      "lockSHA256": "f36a93fbecd3319cb1e0ad83f7bbf059f971d2e97ace769ccb7cfed1cc7f0a31",
+      "rollback": "2026.3.23"
+    },
+    {
+      "engine": "mlx-video",
+      "platform": "macOS-arm64",
+      "version": "2026.3.23",
+      "url": "https://codeload.github.com/Blaizzy/mlx-video/zip/a2046415c778c9c1921e870977420a7d143768ee",
+      "sha256": "b21d5c2fc0ee571b1ce8e24284c860a930548b991cbaa76b6ac5bb7f6ed14ea2",
+      "lockSHA256": "f36a93fbecd3319cb1e0ad83f7bbf059f971d2e97ace769ccb7cfed1cc7f0a31"
+    }
+  ]
+}

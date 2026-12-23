@@ -1,0 +1,98 @@
+MaiaChat Desktop
+Copyright 2026 Aleksander Celewicz and MaiaChat Contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+================================================================================
+Third-Party & Upstream Notices
+================================================================================
+
+1. Cloudroom (https://github.com/davidondrej/cloudroom)
+   License: Apache License, Version 2.0
+
+   The Archon autonomous orchestrator in `Sources/MaiaCore/Archon/` and
+   `Sources/MaiaChat/Archon/` is a native Swift/SwiftUI implementation whose
+   cache-friendly FNV-1a lesson-delta hashing (`shortHash`, `lessonHashes`,
+   `lessonsDelta` in `Sources/MaiaCore/Archon/ArchonPromptBuilder.swift`),
+   sweep/ping cadence, and Learning-to-Autonomous dry-run workflow are adapted
+   from Cloudroom's Director plugin (`gui/plugins/director/src/prompt.ts` and
+   related modules).
+
+2. Hermes Agent (https://github.com/NousResearch/hermes-agent)
+   License: MIT License (Copyright (c) 2025 Nous Research)
+
+   The 3-stage multi-turn context compaction architecture (early tool output
+   pruning, head/tail tool-group protection, and rolling structured Markdown
+   checkpoints) implemented from scratch in Swift in
+   `Sources/MaiaCore/LocalEngines/SessionCompactor.swift` draws inspiration
+   from Nous Research's Hermes Agent. No Hermes source files or OAuth
+   credentials are included in this repository.
+
+   MIT License
+
+   Copyright (c) 2025 Nous Research
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+   THE SOFTWARE.
+
+3. Three.js (https://github.com/mrdoob/three.js)
+   License: MIT License (Copyright © 2010-2026 three.js authors)
+
+   Bundled in `Sources/MaiaChat/Resources/Studio3DViewer/viewer_bundle.js` for
+   local GLB/OBJ 3D mesh inspection inside Code Studio.
+
+   The MIT License
+
+   Copyright © 2010-2026 three.js authors
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+   THE SOFTWARE.
+
+================================================================================
+Optional External Out-of-Process Tools (Not Bundled)
+================================================================================
+
+MaiaChat Desktop can optionally install and communicate out-of-process with
+third-party local tools into `~/.maiachat/tools/` when explicitly requested by
+the user. None of these tools are bundled or linked into MaiaChat Desktop:
+
+- NVIDIA NOCA (https://github.com/NVIDIA/NOCA) — Apache License 2.0
+  Communicated with over local loopback HTTPS (`127.0.0.1`).
+- Steelman-Labs Dexter (https://github.com/Steelman-Labs/dexter)
+  Communicated with over local loopback WebSocket (`127.0.0.1`).
+- Sculta 3D (`sculta-3d`) — GPL-3.0
+  Strictly invoked as an external standalone CLI subprocess; never embedded or
+  linked into MaiaChat.
+- Local inference & media runtimes (oMLX, Ollama, LM Studio, llama.cpp,
+  ComfyUI, MFLUX, Diffusers, stable-diffusion.cpp, mlx-video, etc.) — managed
+  or discovered externally under each project's own upstream license.

@@ -1,0 +1,525 @@
+import AppKit
+import MaiaCore
+import Observation
+import UniformTypeIdentifiers
+
+@MainActor @Observable final class MediaStudioStore {
+    enum Tab: String, CaseIterable { case images = "Images", video = "Video", library = "Library", queue = "Queue" }
+    var tab = Tab.images
+    var showEngines = false
+    var advanced = false
+    var settings = MediaSettings()
+    var selectedID = ""
+    var selectedVideoID = ""
+    var videoSettings = MediaSettings.videoDefaults(.ltx)
+    var imageToVideo = false
+    var clip: VideoSettings {
+        get { videoSettings.video ?? VideoSettings() }
+        set { videoSettings.video = newValue }
+    }
+    var videos: [MediaModelDescriptor] { (models + remote.media).filter { $0.modality == .video } }
+    var selectedVideo: MediaModelDescriptor? { videos.first { $0.id == selectedVideoID } }
+
+    func selectVideo(_ id: String) {
+        selectedVideoID = id
+        let defaults = MediaSettings.videoDefaults(selectedVideo?.family ?? .wan)
+        videoSettings.steps = defaults.steps
+        videoSettings.guidance = defaults.guidance
+        videoSettings.engine = nil
+        if !VideoPreset.supported(by: selectedVideo?.compatibleEngines.first).contains(clip.preset) { clip.preset = .standard }
+        if selectedVideo?.family == .h3 { clip.fps = 24 }
+        if selectedVideo?.remoteID != nil { imageToVideo = false; videoSettings.reference = nil }
+        protectWanDraft()
+    }
+
+    func protectWanDraft() {
+        if selectedVideo?.wanFP16 == true && !imageToVideo && clip.preset == .draft {
+            clip.preset = .fast
+            videoSettings.steps = 32
+            videoSettings.guidance = 5
+        }
+    }
+
+    func generateVideo() {
+        guard let selectedVideo, !imageToVideo || videoSettings.reference != nil else { return }
+        do {
+            var options = videoSettings
+            if !imageToVideo { options.reference = nil }
+            let request = try MediaRequest(model: selectedVideo, settings: options, commands: commands)
+            selectedAsset = queue.enqueue(request)
+            error = queue.persistenceError
+        } catch { self.error = error.localizedDescription }
+    }
+
+    var selectedAsset: UUID?
+    var error: String?
+    var status: String?
+    var scanning = false
+    private(set) var hasCompletedInitialScan = false
+    var checking = false
+    var installing: MediaEngine?
+    var upstream = [MediaEngine: String]()
+    var models = [MediaModelDescriptor]()
+    var installations = [MediaInstallation]()
+    var drives = [URL]()
+    var extra: [String] = UserDefaults.standard.stringArray(forKey: "mediaFolders") ?? []
+    var enabled: [String] = UserDefaults.standard.stringArray(forKey: "mediaVolumes") ?? []
+    private let registry = DriveModelRegistry()
+    private(set) var registrations = [DriveModel]()
+    let remote: RemoteGPUStore
+    let queue: MediaJobQueue
+    let engines: LocalEngineStore
+    let standard = MediaModelScanner.standardRoots()
+    let managed: URL
+    let catalog: MediaEngineCatalog?
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
+
+    init(engines: LocalEngineStore, studio: WorkspaceStudioStore) {
+        self.engines = engines
+        let support = URL.applicationSupportDirectory.appending(path: "MaiaChat/Media")
+        managed = support.appending(path: "Engines")
+        queue = MediaJobQueue(library: MediaLibrary(root: support.appending(path: "Library"))) { [weak studio, weak engines] in
+            // When Code Studio is explicitly paused inside a `generate_image` / `generate_video` tool call,
+            // its LLM stream is idle waiting for Media Studio to finish — admit the render without self-deadlocking
+            // while still respecting `UnifiedMemoryCoordinator` memory budgets, API chats, compactions, and engine loads.
+            let studioYieldingForMediaTool = (studio?.activeMediaToolCount ?? 0) > 0
+            let studioActiveLLM = !studioYieldingForMediaTool && (
+                studio?.isRunning == true || (studio?.scheduledLocalRuns ?? 0) > 0
+            )
+            return studioActiveLLM || studio?.isCompacting == true || studio?.isWarmingRoster == true ||
+                engines?.busyEngineIDs.isEmpty == false
+        }
+        remote = RemoteGPUStore(queue: queue)
+        registrations = registry.entries
+        catalog = Bundle.module.url(forResource: "MediaCatalog", withExtension: nil)
+            .flatMap { try? MediaEngineCatalog(directory: $0) }
+    }
+
+    var images: [MediaModelDescriptor] { (models + remote.media).filter { $0.modality == .image } }
+    var selected: MediaModelDescriptor? { images.first { $0.id == selectedID } }
+    var asset: MediaAsset? { queue.assets.first { $0.id == selectedAsset } ?? queue.assets.first }
+    var commands: [String: URL] { installations.reduce(into: [:]) { $0.merge($1.commands) { old, _ in old } } }
+    var busy: Bool { queue.jobs.contains { [.queued, .running].contains($0.state) } }
+
+    func privatePrompt(_ text: String, privacy: PresentationPrivacy) -> Bool {
+        privacy.masksPersonalInfo && (privacy.diagnostic(text) != text || remote.client?.containsCredential(text) == true)
+    }
+
+    func pickModel() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.allowedContentTypes = [.folder] + MediaModelScanner.driveExtensions.compactMap { UTType(filenameExtension: $0) }
+        panel.prompt = "Select Model"
+        panel.message = "Choose a model folder or weight file. MaiaChat reads it in place."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let entry = registry.register(url, hint: tab == .video ? .video : .image)
+        registrations = registry.entries
+        scan(selecting: entry)
+    }
+
+    func forget(_ entry: DriveModel) {
+        registry.forget(entry)
+        registrations = registry.entries
+        for key in ["mediaPickedImage", "mediaPickedVideo"] {
+            if let path = UserDefaults.standard.string(forKey: key), path == entry.path || path.hasPrefix(entry.path + "/") {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        scan()
+    }
+
+    func scan(selecting picked: DriveModel? = nil) {
+        scanTask?.cancel()
+        scanning = true
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let managed = managed
+        let standard = standard
+        let extra = extra.map { URL(filePath: $0) }
+        let enabled = enabled
+        let registrations = registrations
+        scanTask = Task {
+            let engines = await engines.scanner.scanMediaEngines(home: home, managedRoot: managed)
+            guard !Task.isCancelled else { return }
+            let commands = Set(engines.flatMap { $0.commands.keys })
+            let worker = Task.detached(priority: .utility) {
+                let fm = FileManager.default
+                let volumes = (fm.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes) ?? [])
+                    .filter { $0.path.hasPrefix("/Volumes/") && $0.resolvingSymlinksInPath().path != "/" }
+                    .sorted { $0.path < $1.path }
+                let roots = standard + extra + volumes.filter { enabled.contains($0.path) }
+                let scanner = MediaModelScanner(roots: roots, commands: commands,
+                                                available: UnifiedMemoryCoordinator.budget(MacMemoryTelemetry.sample()))
+                var found = picked == nil ? scanner.scan() : []
+                var ids = Set(found.map(\.id))
+                var pickedModels = [MediaModelDescriptor]()
+                for entry in registrations where picked == nil || picked?.id == entry.id {
+                    let entries = scanner.selected(entry)
+                    if picked?.id == entry.id { pickedModels = entries }
+                    for model in entries where ids.insert(model.id).inserted { found.append(model) }
+                }
+                return (volumes, found, pickedModels)
+            }
+            let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            installations = engines
+            drives = result.0
+            if let picked {
+                let ids = Set(result.1.map(\.id))
+                models = models.filter { !ids.contains($0.id) } + result.1
+                let options = result.2.filter { $0.modality == picked.hint }
+                if let model = options.first ?? result.2.first {
+                    if model.modality == .image {
+                        select(model.id)
+                        UserDefaults.standard.set(model.id, forKey: "mediaPickedImage")
+                        tab = .images
+                    } else {
+                        selectVideo(model.id)
+                        UserDefaults.standard.set(model.id, forKey: "mediaPickedVideo")
+                        tab = .video
+                    }
+                    showEngines = false
+                }
+            } else {
+                models = result.1
+            }
+            if selected == nil {
+                let last = UserDefaults.standard.string(forKey: "mediaPickedImage")
+                select(images.first { $0.id == last }?.id ?? models.first { $0.modality == .image }?.id ?? "")
+            }
+            if selectedVideo == nil {
+                let last = UserDefaults.standard.string(forKey: "mediaPickedVideo")
+                selectVideo(videos.first { $0.id == last }?.id ?? models.first { $0.modality == .video }?.id ?? "")
+            }
+            queue.resume(models: models, commands: self.commands)
+            hasCompletedInitialScan = true
+            scanning = false
+        }
+    }
+
+    func waitForScan() async { await scanTask?.value }
+
+    /// Ensures Media Studio has discovered installed engines and local models at least once
+    /// before Code Studio injects Media Studio capabilities or executes a media tool call.
+    func ensureScannedForTools() async {
+        if !hasCompletedInitialScan && !scanning {
+            scan()
+        }
+        await waitForScan()
+    }
+
+    /// Snapshot of currently ready local & remote image/video models for Code Studio system prompts.
+    func capabilitySummary(localAPIBaseURL: String? = nil) -> MediaStudioCapabilitySummary {
+        MediaStudioCapabilitySummary.from(
+            models: models + remote.media,
+            selectedImageID: selectedID.isEmpty ? nil : selectedID,
+            selectedVideoID: selectedVideoID.isEmpty ? nil : selectedVideoID,
+            hasScanned: hasCompletedInitialScan,
+            localAPIBaseURL: localAPIBaseURL
+        )
+    }
+
+    /// Builds a `MediaStudioToolHandler` bridge so any Code Studio model (including text-only local LLMs,
+    /// OpenRouter models, Swarm workers, and Archon sessions) can inspect models and generate real local/remote
+    /// PNG/JPG images and MP4 videos directly into project workspace files.
+    func makeStudioToolHandler(
+        studio: WorkspaceStudioStore,
+        localAPIBaseURL: @escaping @MainActor () -> String? = { nil }
+    ) -> MediaStudioToolHandler {
+        MediaStudioToolHandler(
+            listModels: { [weak self] _ in
+                await { @MainActor [weak self] () async -> MediaStudioCapabilitySummary in
+                    guard let self else { return MediaStudioCapabilitySummary() }
+                    await self.ensureScannedForTools()
+                    return self.capabilitySummary(localAPIBaseURL: localAPIBaseURL())
+                }()
+            },
+            generateImage: { [weak self, weak studio] request in
+                await { @MainActor [weak self, weak studio] () async -> MediaStudioToolResult in
+                    guard let self, let studio else {
+                        return MediaStudioToolResult(ok: false, message: "ERROR: Media Studio is unavailable.")
+                    }
+                    return await self.executeStudioImageTool(request, studio: studio)
+                }()
+            },
+            generateVideo: { [weak self, weak studio] request in
+                await { @MainActor [weak self, weak studio] () async -> MediaStudioToolResult in
+                    guard let self, let studio else {
+                        return MediaStudioToolResult(ok: false, message: "ERROR: Media Studio is unavailable.")
+                    }
+                    return await self.executeStudioVideoTool(request, studio: studio)
+                }()
+            }
+        )
+    }
+
+    private func executeStudioImageTool(
+        _ request: MediaStudioImageToolRequest,
+        studio: WorkspaceStudioStore
+    ) async -> MediaStudioToolResult {
+        await ensureScannedForTools()
+        let allModels = models + remote.media
+        let resolved = MediaStudioToolBridge.resolveModel(
+            query: request.modelQuery,
+            among: allModels,
+            preferredID: selectedID.isEmpty ? nil : selectedID,
+            modality: .image
+        )
+        let model: MediaModelDescriptor
+        switch resolved {
+        case .success(let m):
+            model = m
+        case .failure(let err):
+            return MediaStudioToolResult(ok: false, message: "ERROR: \(err.localizedDescription)")
+        }
+
+        var options = MediaSettings()
+        options.prompt = request.prompt
+        options.negative = request.negativePrompt ?? ""
+        options.size = request.size
+        options.seed = request.seed
+        let defaultSteps = (model.mfluxBase?.contains("turbo") == true || model.mfluxBase == "schnell") ? 4 : 20
+        options.steps = max(1, min(100, request.steps ?? defaultSteps))
+        if let guidance = request.guidance {
+            options.guidance = max(0, min(30, guidance))
+        } else if let fixed = model.fixedGuidance {
+            options.guidance = fixed
+        }
+        if model.remoteID == nil, let refURL = request.referenceImageURL {
+            options.reference = refURL
+        }
+
+        let mediaRequest: MediaRequest
+        do {
+            mediaRequest = try MediaRequest(model: model, settings: options, commands: commands)
+        } catch {
+            return MediaStudioToolResult(ok: false, message: "ERROR: \(error.localizedDescription)")
+        }
+
+        studio.beginMediaToolExecution()
+        defer { studio.endMediaToolExecution() }
+
+        do {
+            let (asset, libraryFileURL) = try await queue.renderForTool(mediaRequest)
+            selectedAsset = asset.id
+            let written = try await Task.detached(priority: .userInitiated) {
+                try MediaStudioToolBridge.writeRenderedImage(from: libraryFileURL, to: request.outputURL)
+            }.value
+            let (w, h) = mediaRequest.settings.size.dimensions
+            let workspaceRoot = request.outputURL.deletingLastPathComponent()
+            let savedPath: String
+            if written.finalURL.path == request.outputURL.path {
+                savedPath = request.relativeOutputPath
+            } else {
+                // Extension was normalized (e.g. missing extension or unsupported format -> .png)
+                let baseDir = (request.relativeOutputPath as NSString).deletingLastPathComponent
+                savedPath = baseDir.isEmpty || baseDir == "."
+                    ? written.finalURL.lastPathComponent
+                    : "\(baseDir)/\(written.finalURL.lastPathComponent)"
+            }
+            _ = workspaceRoot
+            let sizeKB = max(1, (written.byteCount + 512) / 1024)
+            let dur = String(format: "%.1fs", asset.duration)
+            let note = savedPath != request.relativeOutputPath
+                ? " (saved as \(written.formatLabel) at \(savedPath))"
+                : ""
+            let msg = "Generated \(written.formatLabel) image at \(savedPath)\(note) (\(w)x\(h), \(sizeKB) KB, model: \(asset.modelName), time: \(dur), library_asset_id: \(asset.id.uuidString)). Reference '\(savedPath)' directly in your project code."
+            return MediaStudioToolResult(
+                ok: true,
+                message: msg,
+                savedRelativePath: savedPath,
+                assetID: asset.id,
+                modelName: asset.modelName,
+                dimensions: "\(w)x\(h)",
+                durationSeconds: asset.duration,
+                byteCount: written.byteCount
+            )
+        } catch {
+            return MediaStudioToolResult(ok: false, message: "ERROR: \(error.localizedDescription)")
+        }
+    }
+
+    private func executeStudioVideoTool(
+        _ request: MediaStudioVideoToolRequest,
+        studio: WorkspaceStudioStore
+    ) async -> MediaStudioToolResult {
+        await ensureScannedForTools()
+        let allModels = models + remote.media
+        let resolved = MediaStudioToolBridge.resolveModel(
+            query: request.modelQuery,
+            among: allModels,
+            preferredID: selectedVideoID.isEmpty ? nil : selectedVideoID,
+            modality: .video
+        )
+        let model: MediaModelDescriptor
+        switch resolved {
+        case .success(let m):
+            model = m
+        case .failure(let err):
+            return MediaStudioToolResult(ok: false, message: "ERROR: \(err.localizedDescription)")
+        }
+
+        var options = MediaSettings.videoDefaults(model.family)
+        options.prompt = request.prompt
+        options.seed = request.seed
+        if let steps = request.steps {
+            options.steps = max(1, min(100, steps))
+        }
+        if let guidance = request.guidance {
+            options.guidance = max(0, min(30, guidance))
+        }
+        var clipSettings = options.video ?? VideoSettings()
+        let supportedPresets = VideoPreset.supported(by: model.compatibleEngines.first)
+        clipSettings.preset = supportedPresets.contains(request.preset)
+            ? request.preset
+            : (supportedPresets.last ?? .fast)
+        clipSettings.seconds = max(1, min(5, request.seconds))
+        if model.family == .h3 {
+            clipSettings.fps = 24
+        } else if let fps = request.fps, VideoSettings.frameRates.contains(fps) {
+            clipSettings.fps = fps
+        }
+        if model.wanFP16 && request.referenceImageURL == nil && clipSettings.preset == .draft {
+            clipSettings.preset = .fast
+            options.steps = max(32, options.steps)
+            options.guidance = 5
+        }
+        options.video = clipSettings
+        if model.remoteID == nil, let refURL = request.referenceImageURL {
+            options.reference = refURL
+        }
+
+        let mediaRequest: MediaRequest
+        do {
+            mediaRequest = try MediaRequest(model: model, settings: options, commands: commands)
+        } catch {
+            return MediaStudioToolResult(ok: false, message: "ERROR: \(error.localizedDescription)")
+        }
+
+        studio.beginMediaToolExecution()
+        defer { studio.endMediaToolExecution() }
+
+        do {
+            let (asset, libraryFileURL) = try await queue.renderForTool(mediaRequest)
+            selectedAsset = asset.id
+            let written = try await Task.detached(priority: .userInitiated) {
+                try MediaStudioToolBridge.writeRenderedVideo(from: libraryFileURL, to: request.outputURL)
+            }.value
+            let (w, h) = (mediaRequest.settings.video?.preset ?? clipSettings.preset).dimensions()
+            let savedPath: String
+            if written.finalURL.path == request.outputURL.path {
+                savedPath = request.relativeOutputPath
+            } else {
+                let baseDir = (request.relativeOutputPath as NSString).deletingLastPathComponent
+                savedPath = baseDir.isEmpty || baseDir == "."
+                    ? written.finalURL.lastPathComponent
+                    : "\(baseDir)/\(written.finalURL.lastPathComponent)"
+            }
+            let sizeMB = String(format: "%.2f MB", Double(written.byteCount) / 1_048_576.0)
+            let dur = String(format: "%.1fs", asset.duration)
+            let clipSecs = mediaRequest.settings.video?.seconds ?? clipSettings.seconds
+            let clipFPS = mediaRequest.settings.video?.fps ?? clipSettings.fps
+            let msg = "Generated MP4 video at \(savedPath) (\(w)x\(h), \(clipSecs)s @ \(clipFPS) fps, \(sizeMB), model: \(asset.modelName), render_time: \(dur), library_asset_id: \(asset.id.uuidString)). Reference '\(savedPath)' directly in your project code."
+            return MediaStudioToolResult(
+                ok: true,
+                message: msg,
+                savedRelativePath: savedPath,
+                assetID: asset.id,
+                modelName: asset.modelName,
+                dimensions: "\(w)x\(h)",
+                durationSeconds: asset.duration,
+                byteCount: written.byteCount
+            )
+        } catch {
+            return MediaStudioToolResult(ok: false, message: "ERROR: \(error.localizedDescription)")
+        }
+    }
+
+    func select(_ id: String) {
+        selectedID = id
+        settings.engine = nil
+        settings.sampler = .automatic
+        if selected?.remoteID != nil { settings.reference = nil }
+        settings.steps = selected?.mfluxBase?.contains("turbo") == true ? 4 : 20
+    }
+
+    func generate(_ retry: MediaJob? = nil) {
+        do {
+            let id = retry?.request.model.id ?? selectedID
+            guard let model = (models + remote.media).first(where: { $0.id == id }) else {
+                throw MediaFailure(id.hasPrefix("maia-remote:") ? "Reconnect the original GPU server and retry." : "Reconnect the model folder and rescan.")
+            }
+            let request = try MediaRequest(model: model, settings: retry?.request.settings ?? settings, commands: commands)
+            selectedAsset = queue.enqueue(request, owner: retry?.owner)
+            error = queue.persistenceError
+            tab = .queue
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func reuse(_ asset: MediaAsset) {
+        if asset.settings.engine == .remote && !remote.media.contains(where: { $0.id == asset.modelID }) {
+            error = "Reconnect the original GPU server to reuse these settings."
+            return
+        }
+        if asset.settings.video != nil, let model = videos.first(where: { $0.id == asset.modelID }) {
+            selectedVideoID = asset.modelID
+            videoSettings = asset.settings
+            if let engine = videoSettings.engine, !model.compatibleEngines.contains(engine) { videoSettings.engine = nil }
+            imageToVideo = asset.settings.reference != nil
+            protectWanDraft()
+            tab = .video
+            return
+        }
+        guard images.contains(where: { $0.id == asset.modelID }) else {
+            error = "Reconnect this model folder and rescan to reuse its settings."
+            return
+        }
+        selectedID = asset.modelID
+        settings = asset.settings
+        tab = .images
+    }
+
+    func saveFolders() {
+        UserDefaults.standard.set(extra, forKey: "mediaFolders")
+        UserDefaults.standard.set(enabled, forKey: "mediaVolumes")
+        scan()
+    }
+
+    func addFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "Add folder"
+        guard panel.runModal() == .OK, let url = panel.url, !extra.contains(url.path) else { return }
+        extra.append(url.path)
+        saveFolders()
+    }
+
+    func checkUpdates() {
+        checking = true
+        Task {
+            defer { checking = false }
+            for engine in MediaEngine.localEngines {
+                upstream[engine] = (try? await engines.updateChecker.latestMediaVersion(engine)) ?? "Unavailable"
+            }
+        }
+    }
+
+    func install(_ pin: MediaEngineCatalog.Release) {
+        guard let catalog, installing == nil, !busy else { return }
+        installing = pin.engine
+        status = nil
+        Task {
+            defer { installing = nil }
+            do {
+                try await engines.controller.installMediaEngine(pin.engine, version: pin.version, catalog: catalog, root: managed)
+                status = "\(pin.engine.rawValue) \(pin.version) is active."
+                scan()
+            } catch {
+                self.error = (error as? MediaFailure)?.errorDescription ?? "Could not install the verified release. The active version is unchanged."
+            }
+        }
+    }
+}
