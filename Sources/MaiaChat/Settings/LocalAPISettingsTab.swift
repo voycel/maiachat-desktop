@@ -100,7 +100,7 @@ struct LocalAPISettingsTab: View {
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
                 Spacer()
-                Toggle("Local API Server", isOn: Binding(get: { enabled }, set: toggle))
+                Toggle("Local API Server", isOn: Binding(get: { enabled }, set: { toggle($0) }))
                     .labelsHidden().toggleStyle(.switch)
                     .accessibilityLabel("Local API Server")
             }
