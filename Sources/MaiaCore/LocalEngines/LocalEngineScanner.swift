@@ -1462,6 +1462,42 @@ public actor LocalEngineScanner {
         return nil
     }
 
+    /// Parses standard llama.cpp split-shard filenames such as `Model-Q4_K_M-00001-of-00002.gguf`.
+    public static func splitGGUFShardInfo(for filename: String) -> (stem: String, index: Int, total: Int)? {
+        let pattern = #"(?i)^(.+)-(\d{5})-of-(\d{5})\.gguf$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(filename.startIndex..., in: filename)
+        guard let match = regex.firstMatch(in: filename, range: range),
+              match.numberOfRanges == 4,
+              let stemRange = Range(match.range(at: 1), in: filename),
+              let indexRange = Range(match.range(at: 2), in: filename),
+              let totalRange = Range(match.range(at: 3), in: filename),
+              let index = Int(filename[indexRange]),
+              let total = Int(filename[totalRange]),
+              total >= 2 else {
+            return nil
+        }
+        return (String(filename[stemRange]), index, total)
+    }
+
+    private static func summedSplitGGUFSize(
+        stem: String,
+        total: Int,
+        in dir: URL,
+        fallbackURL: URL,
+        fileManager: FileManager
+    ) -> Int64 {
+        var totalSize: Int64 = 0
+        for child in directoryChildren(dir, fileManager: fileManager) {
+            if let info = splitGGUFShardInfo(for: child.lastPathComponent),
+               info.stem.caseInsensitiveCompare(stem) == .orderedSame,
+               info.total == total {
+                totalSize += fileByteSize(child, fileManager: fileManager)
+            }
+        }
+        return totalSize > 0 ? totalSize : fileByteSize(fallbackURL, fileManager: fileManager)
+    }
+
     private static func scanGGUFDirectory(
         _ dir: URL,
         maxDepth: Int,
@@ -1477,7 +1513,12 @@ public actor LocalEngineScanner {
                 let ext = child.pathExtension.lowercased()
                 if ext == "gguf" {
                     let lower = child.lastPathComponent.lowercased()
-                    if !lower.hasPrefix("mmproj") {
+                    if lower.hasPrefix("mmproj") { continue }
+                    if let shard = splitGGUFShardInfo(for: child.lastPathComponent) {
+                        if shard.index == 1 {
+                            onFound(child, shard.stem, 0, extTarget)
+                        }
+                    } else {
                         onFound(child, child.deletingPathExtension().lastPathComponent, 0, extTarget)
                     }
                 }
@@ -1487,8 +1528,20 @@ public actor LocalEngineScanner {
             if ext == "gguf" {
                 let lower = child.lastPathComponent.lowercased()
                 if lower.hasPrefix("mmproj") { continue } // skip vision projector companion files
-                let size = fileByteSize(child, fileManager: fileManager)
-                onFound(child, child.deletingPathExtension().lastPathComponent, size, nil)
+                if let shard = splitGGUFShardInfo(for: child.lastPathComponent) {
+                    guard shard.index == 1 else { continue } // collapse multi-part GGUF shards into shard 1
+                    let size = summedSplitGGUFSize(
+                        stem: shard.stem,
+                        total: shard.total,
+                        in: dir,
+                        fallbackURL: child,
+                        fileManager: fileManager
+                    )
+                    onFound(child, shard.stem, size, nil)
+                } else {
+                    let size = fileByteSize(child, fileManager: fileManager)
+                    onFound(child, child.deletingPathExtension().lastPathComponent, size, nil)
+                }
             } else if isDirectoryResolvingSymlink(child, fileManager: fileManager) {
                 scanGGUFDirectory(
                     child,
@@ -1525,8 +1578,20 @@ public actor LocalEngineScanner {
             if child.pathExtension.lowercased() == "gguf" {
                 let lower = child.lastPathComponent.lowercased()
                 if lower.hasPrefix("mmproj") { continue }
-                let size = fileByteSize(child, fileManager: fileManager)
-                onFound(child, child.deletingPathExtension().lastPathComponent, .gguf, size, nil)
+                if let shard = splitGGUFShardInfo(for: child.lastPathComponent) {
+                    guard shard.index == 1 else { continue }
+                    let size = summedSplitGGUFSize(
+                        stem: shard.stem,
+                        total: shard.total,
+                        in: dir,
+                        fallbackURL: child,
+                        fileManager: fileManager
+                    )
+                    onFound(child, shard.stem, .gguf, size, nil)
+                } else {
+                    let size = fileByteSize(child, fileManager: fileManager)
+                    onFound(child, child.deletingPathExtension().lastPathComponent, .gguf, size, nil)
+                }
                 continue
             }
             guard isDirectoryResolvingSymlink(child, fileManager: fileManager) else { continue }

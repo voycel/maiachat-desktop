@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to **MaiaChat Desktop** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.2.3] - 2026-12-24 (Build 15)
+
+### Added
+- **Split-shard GGUF collapsing in Model Library (`LocalEngineScanner`):** Multi-part GGUF releases (such as `*-00001-of-00002.gguf` / `*-00002-of-00002.gguf`, including Tencent `Hy4.1-flash` builds with a shared 35.6 GB Engram shard) now collapse into a single Model Library entry with summed disk size instead of listing each shard separately.
+- **Automatic sibling `mmproj` multimodal projector wiring (`LocalEngineController`):** When launching `llama-server` for a GGUF model whose folder contains a sibling `mmproj*.gguf` projector (preferring `Q8_0` → `BF16` → `F16`), MaiaChat Desktop automatically passes `--mmproj <path>` alongside `-b 2048 -ub 2048` so 1080p vision prompts do not trip default `-ub 512` chunk errors.
+- **Hybrid-MLA Best Speed preset (`EngineDescriptor`):** Added tailored `llama.cpp` acceleration defaults for hybrid-MLA architectures (`Hy4`, `Hunyuan`, `DeepSeek-V4`): `65,536` context window, automatic KV precision (`kvQuant: .auto`), Flash Attention (`-fa on`), single slot (`-np 1`), `--jinja`, and `--alias`.
+- **Regression test coverage (`LocalEngineCatalogTests`):** Added `shouldCollapseSplitGGUFShardsAndPassJinjaAndMMProjToLlamaServer` verifying split-shard collapsing, summed byte sizing, binary priority, and `llama-server` argument assembly.
+
+### Changed
+- **`llama-server` binary discovery priority (`EngineDescriptor`):** Checks `~/.local/bin/llama-server` ahead of `/opt/homebrew/bin/llama-server` and `/usr/local/bin/llama-server` so newer source-built `llama.cpp` releases (e.g. `b13681+` / `b13683` required for `Hy4.1-flash`) are selected automatically.
+- **Default build metadata (`scripts/build-app.sh`, `README.md`):** Updated default bundle version to `2.2.3` (build `15`).
+
+## [2.2.2] - 2026-12-23 (Build 13)
+
+### Added
+- Initial public open-source release of **MaiaChat Desktop** for macOS 15+ (Apple Silicon & Intel).
+- Native Swift 6 / SwiftUI Local Studio supporting 14 local AI engines, unified `~/AI-Models/` library, 3-pane Code Studio, Archon autonomous orchestrator, Local Media Studio, optional local Computer Use (NOCA / Dexter), local OpenAI-compatible API server, Recording Mode (`⌘⇧B`), and one-click CLI launchers.
+
+### Fixed
+- Eliminated stdout chunk race in `LocalAgentLoopRunner.runShellCommand`.
+- Improved Swift 6.3 CI compatibility (`#expect` boolean locals, `Toggle` binding closure, `ChatActiveCardsView` type-checking).

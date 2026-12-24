@@ -725,4 +725,69 @@ struct LocalEngineCatalogTests {
         let omlxUnknown = LocalEngineController.buildOMLXSettingsPayload(options: autoOpts, model: unknownModel)
         #expect(omlxUnknown["max_context_window"] == nil)
     }
+
+    @Test func shouldCollapseSplitGGUFShardsAndPassJinjaAndMMProjToLlamaServer() throws {
+        let tmp = FileManager.default.temporaryDirectory.appending(path: "maia-split-gguf-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let aiModels = tmp.appending(path: "AI-Models", directoryHint: .isDirectory)
+        let hyDir = aiModels.appending(path: "gguf/Xylolabs/Hy4.1-flash-GGUF", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: hyDir, withIntermediateDirectories: true)
+
+        let iq2Part1 = hyDir.appending(path: "Hy4.1-flash-IQ2_M-00001-of-00002.gguf")
+        let iq2Part2 = hyDir.appending(path: "Hy4.1-flash-IQ2_M-00002-of-00002.gguf")
+        let mmproj = hyDir.appending(path: "mmproj-Hy4.1-flash-Q8_0.gguf")
+        try Data(repeating: 1, count: 4096).write(to: iq2Part1)
+        try Data(repeating: 2, count: 2048).write(to: iq2Part2)
+        try Data(repeating: 3, count: 1024).write(to: mmproj)
+
+        let external = tmp.appending(path: "External", directoryHint: .isDirectory)
+        let found = LocalEngineScanner.discoverDiskModels(
+            aiModelsDirectory: aiModels,
+            externalModelsDirectory: external,
+            includeExternalVolumes: false
+        )
+        #expect(found.count == 1)
+        let entry = try #require(found.first)
+        #expect(entry.name == "Hy4.1-flash-IQ2_M")
+        #expect(entry.path.hasSuffix("/Hy4.1-flash-IQ2_M-00001-of-00002.gguf"))
+        #expect(entry.sizeBytes == 6144)
+        #expect(entry.quantization == "IQ2_M")
+        let preferredEngine = entry.preferredEngineID
+        #expect(preferredEngine == EngineID.llamaCpp)
+
+        let llamaDesc = EngineDescriptor.descriptor(for: .llamaCpp)
+        #expect(llamaDesc.binaryCandidates.first == "~/.local/bin/llama-server")
+        let bestOpts = llamaDesc.bestSpeedOptions(for: entry)
+        #expect(bestOpts.contextLength == 65_536)
+        let bestKV = bestOpts.kvQuant
+        #expect(bestKV == KVQuantization.auto)
+
+        let cmd = try LocalEngineController.buildStartCommand(
+            for: llamaDesc,
+            binaryPath: "/Users/testuser/.local/bin/llama-server",
+            model: entry,
+            options: bestOpts
+        )
+        let hasJinja = cmd.arguments.contains("--jinja")
+        let hasAlias = cmd.arguments.contains("--alias")
+        let hasModelAlias = cmd.arguments.contains("Hy4.1-flash-IQ2_M")
+        let hasMMProjFlag = cmd.arguments.contains("--mmproj")
+        let hasMMProjPath = cmd.arguments.contains(where: { $0.hasSuffix("/mmproj-Hy4.1-flash-Q8_0.gguf") })
+        let hasCtxFlag = cmd.arguments.contains("-c")
+        let hasCtx64k = cmd.arguments.contains("65536")
+        let hasFlashAttn = cmd.arguments.contains("-fa")
+        let hasSingleSlot = cmd.arguments.contains("-np")
+        let hasBatch2048 = cmd.arguments.contains("-ub") && cmd.arguments.contains("2048")
+        #expect(hasJinja)
+        #expect(hasAlias)
+        #expect(hasModelAlias)
+        #expect(hasMMProjFlag)
+        #expect(hasMMProjPath)
+        #expect(hasCtxFlag)
+        #expect(hasCtx64k)
+        #expect(hasFlashAttn)
+        #expect(hasSingleSlot)
+        #expect(hasBatch2048)
+    }
 }

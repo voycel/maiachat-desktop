@@ -269,14 +269,15 @@ public struct EngineDescriptor: Identifiable, Hashable, Codable, Sendable {
             )
 
         case .llamaCpp:
+            let isHybridMLA = modelLower.contains("hy4") || modelLower.contains("hunyuan") || modelLower.contains("deepseek-v4")
             return AccelerationOptions(
                 dflash2: false,
                 mtp: true,
                 burstEdit: false,
                 loopedT2: false,
-                contextLength: AccelerationOptions.maxAvailableContext,
+                contextLength: isHybridMLA ? 65_536 : AccelerationOptions.maxAvailableContext,
                 anePrefill: false,
-                kvQuant: .q8,
+                kvQuant: isHybridMLA ? .auto : .q8,
                 exclusiveGPUSlot: true
             )
 
@@ -572,7 +573,7 @@ public struct EngineDescriptor: Identifiable, Hashable, Codable, Sendable {
             id: .llamaCpp,
             displayName: "llama.cpp",
             tagline: "Direct Metal GGUF server with OpenAI & Anthropic /v1/messages support",
-            binaryCandidates: ["/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server"],
+            binaryCandidates: ["~/.local/bin/llama-server", "/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server"],
             appBundlePath: nil,
             defaultPort: 8080,
             managedPort: 8084,

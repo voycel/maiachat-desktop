@@ -509,9 +509,24 @@ public actor LocalEngineController {
 
         case .llamaCpp:
             guard let model else { throw EngineControllerError.modelRequired(.llamaCpp) }
-            var args = ["-m", model.path, "--port", portStr]
+            var args = [
+                "-m", model.path,
+                "--host", "127.0.0.1",
+                "--port", portStr,
+                "--jinja",
+                "--alias", model.name,
+                "-fa", "on",
+                "-np", "1",
+            ]
+            let lowerName = model.name.lowercased()
+            let isHybridMLA = lowerName.contains("hy4") || lowerName.contains("hunyuan") || lowerName.contains("deepseek-v4")
             if let ctx = options.explicitContextLengthFlag(for: model) {
                 args += ["-c", String(ctx)]
+            } else if isHybridMLA {
+                args += ["-c", "65536"]
+            }
+            if let mmproj = Self.findMatchingMMProjPath(for: model.path) {
+                args += ["--mmproj", mmproj, "-b", "2048", "-ub", "2048"]
             }
             switch options.kvQuant {
             case .q8: args += ["-ctk", "q8_0", "-ctv", "q8_0"]
@@ -520,6 +535,39 @@ public actor LocalEngineController {
             }
             return EngineLaunchCommand(executable: binaryPath, arguments: args, environment: env, port: port)
         }
+    }
+
+    /// Locates a sibling `mmproj*.gguf` multimodal vision projector next to a GGUF model file.
+    public static func findMatchingMMProjPath(
+        for modelPath: String,
+        fileManager: FileManager = .default
+    ) -> String? {
+        let modelURL = URL(fileURLWithPath: modelPath)
+        let dirURL = modelURL.deletingLastPathComponent()
+        guard let children = try? fileManager.contentsOfDirectory(
+            at: dirURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        let projectors = children.filter {
+            $0.pathExtension.lowercased() == "gguf" && $0.lastPathComponent.lowercased().hasPrefix("mmproj")
+        }
+        guard !projectors.isEmpty else { return nil }
+        let scored = projectors.sorted { lhs, rhs in
+            let l = lhs.lastPathComponent.lowercased()
+            let r = rhs.lastPathComponent.lowercased()
+            func rank(_ name: String) -> Int {
+                if name.contains("q8_0") { return 0 }
+                if name.contains("bf16") { return 1 }
+                if name.contains("f16") { return 2 }
+                return 3
+            }
+            if rank(l) != rank(r) { return rank(l) < rank(r) }
+            return l < r
+        }
+        return scored.first?.path
     }
 
     /// Strictly prefers an already-loaded chat-capable model over unloaded available models,
@@ -664,9 +712,14 @@ public actor LocalEngineController {
             try spawnManagedProcess(command, engineID: descriptor.id)
         }
 
-        // Wait up to 8s for engine HTTP health readiness.
-        for _ in 0..<16 {
+        // Wait for engine HTTP health readiness (up to 120s for 20GB+ local models, 8s otherwise).
+        let isLargeModel = (model?.sizeBytes ?? 0) >= 20_000_000_000
+        let maxPolls = isLargeModel ? 240 : 16
+        for _ in 0..<maxPolls {
             try? await Task.sleep(for: .milliseconds(500))
+            if !command.isDaemonCommand, let proc = managedProcesses[descriptor.id], !proc.isRunning {
+                break
+            }
             let probed = await scanner.scanEngine(descriptor, isManaged: managedProcesses[descriptor.id] != nil)
             if probed.isLive {
                 if let model, descriptor.id == .omlx || descriptor.id == .lmstudio || descriptor.id == .ollama {
