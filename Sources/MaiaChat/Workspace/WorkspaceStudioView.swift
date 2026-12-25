@@ -36,9 +36,9 @@ struct WorkspaceStudioView: View {
     @ViewState private var selectedComputerID: String?
     @ViewState private var dismissedArchonOfferSessionIDs: Set<String> = []
     @ViewState private var dragStartInspectorWidth: Double?
-    @ViewState private var dockTabBarWidth: Double = 460
-    @ViewState private var measuredDockTabWidths: [String: Double] = [:]
+    @ViewState private var hoveringResizeDivider = false
     @FocusState private var composerFocused: Bool
+    @FocusState private var terminalInputFocused: Bool
 
     private var store: WorkspaceStudioStore { app.studioStore }
     private var engineStore: LocalEngineStore { app.engineStore }
@@ -61,14 +61,22 @@ struct WorkspaceStudioView: View {
                 Divider().overlay(palette.hairline)
                 HStack(spacing: 0) {
                     centerChatPane
-                        .frame(maxWidth: .infinity)
+                        .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
 
                     if store.rightInspectorVisible {
-                        inspectorResizeDivider
+                        let maxDockWidth = max(220.0, Double(space.size.width) - 360.0)
+                        let clampedWidth = min(max(220.0, store.rightInspectorWidth), maxDockWidth)
+                        inspectorResizeDivider(effectiveWidth: clampedWidth, maxWidth: maxDockWidth)
+                            .zIndex(20)
                         rightInspectorPane
-                            .frame(width: min(store.rightInspectorWidth, max(260, space.size.width - 460)))
+                            .frame(width: CGFloat(clampedWidth))
+                            .frame(maxHeight: .infinity)
+                            .clipped()
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
             }
         }
         .background(palette.windowBackground)
@@ -127,41 +135,47 @@ struct WorkspaceStudioView: View {
         }
     }
 
-    private var inspectorResizeDivider: some View {
-        Rectangle()
-            .fill(Theme.hairline)
-            .frame(width: 1)
-            .overlay(
-                Color.clear
-                    .frame(width: 7)
-                    .contentShape(.rect)
-                    .gesture(
-                        DragGesture(coordinateSpace: .global)
-                            .onChanged { value in
-                                if dragStartInspectorWidth == nil {
-                                    dragStartInspectorWidth = store.rightInspectorWidth
-                                }
-                                let base = dragStartInspectorWidth ?? store.rightInspectorWidth
-                                store.rightInspectorWidth = min(720, max(260, base - value.translation.width))
-                            }
-                            .onEnded { _ in
-                                dragStartInspectorWidth = nil
-                            }
-                    )
-                    .onTapGesture(count: 2) {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            store.rightInspectorWidth = store.rightInspectorWidth < 430 ? 480 : 300
-                        }
+    private func inspectorResizeDivider(effectiveWidth: Double, maxWidth: Double) -> some View {
+        ZStack {
+            Rectangle()
+                .fill(hoveringResizeDivider ? palette.accent : palette.hairline)
+                .frame(width: hoveringResizeDivider ? 2 : 1)
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(hoveringResizeDivider ? palette.accent : palette.hairlineStrong.opacity(0.6))
+                .frame(width: 3, height: 28)
+                .opacity(hoveringResizeDivider ? 1 : 0.45)
+        }
+        .frame(width: 6)
+        .frame(maxHeight: .infinity)
+        .contentShape(.rect)
+        .gesture(
+            DragGesture(coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartInspectorWidth == nil {
+                        dragStartInspectorWidth = effectiveWidth
                     }
-                    .help("Drag to resize right dock · Double-click to toggle standard/compact width")
-                    .onHover { hovering in
-                        if hovering {
-                            NSCursor.resizeLeftRight.push()
-                        } else {
-                            NSCursor.pop()
-                        }
-                    }
-            )
+                    let base = dragStartInspectorWidth ?? effectiveWidth
+                    let proposed = base - value.translation.width
+                    store.rightInspectorWidth = min(maxWidth, max(220.0, proposed))
+                }
+                .onEnded { _ in
+                    dragStartInspectorWidth = nil
+                }
+        )
+        .onTapGesture(count: 2) {
+            withAnimation(.easeOut(duration: 0.16)) {
+                store.rightInspectorWidth = effectiveWidth < 400 ? min(maxWidth, 480) : 260
+            }
+        }
+        .help("Drag left or right to resize dock · Double-click to toggle compact/wide")
+        .onHover { hovering in
+            hoveringResizeDivider = hovering
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
     }
 
     // MARK: - Top Studio Control Bar (Strip 1: Thread, Route, CLI, Live Context/Speed Pill, Dock Toggle)
@@ -806,6 +820,8 @@ struct WorkspaceStudioView: View {
 
     private func modeTooltip(for mode: CodingAgentMode) -> String {
         switch mode {
+        case .chat:
+            "Direct conversation with any model — no coding tools or workspace edits"
         case .ask:
             "Read-only Q&A — inspects files without modifying code"
         case .plan:
@@ -817,6 +833,8 @@ struct WorkspaceStudioView: View {
 
     private func modeEmptyExplainer(for mode: CodingAgentMode) -> String {
         switch mode {
+        case .chat:
+            "Chat mode — Talk directly with any local, Colab, subscription, or cloud model"
         case .ask:
             "Ask mode — Read-only Q&A that inspects files without modifying code"
         case .plan:
@@ -884,7 +902,7 @@ struct WorkspaceStudioView: View {
                 switch route {
                 case .maiaCloudProvider, .maiaCloudSubscription, .standaloneOpenRouter, .geminiAPICLI:
                     return route.iconName
-                case .localEngine, .claudeCLISubscription, .codexCLISubscription:
+                case .localEngine, .claudeCLISubscription, .codexCLISubscription, .googleColab:
                     return "cloud.fill"
                 }
             }
@@ -900,7 +918,7 @@ struct WorkspaceStudioView: View {
                 switch route {
                 case .maiaCloudSubscription, .maiaCloudProvider, .standaloneOpenRouter, .geminiAPICLI:
                     return Theme.accent
-                case .localEngine, .claudeCLISubscription, .codexCLISubscription:
+                case .localEngine, .claudeCLISubscription, .codexCLISubscription, .googleColab:
                     return app.catalog.defaultModel != nil ? Theme.accent : Theme.working
                 }
             }
@@ -916,6 +934,9 @@ struct WorkspaceStudioView: View {
             return LocalEngineController.resolveCLIExecutable(.claude) != nil ? Theme.done : Theme.working
         case .codexCLISubscription:
             return LocalEngineController.resolveCLIExecutable(.codex) != nil ? Theme.done : Theme.working
+        case .googleColab:
+            if app.colabStore.isShowingIdleWarning { return Theme.working }
+            return app.colabStore.isConnected ? Theme.done : Theme.working
         case .standaloneOpenRouter:
             return app.hasStandaloneOpenRouterKey ? Theme.accent : Theme.working
         case .geminiAPICLI:
@@ -931,7 +952,7 @@ struct WorkspaceStudioView: View {
                 switch route {
                 case .maiaCloudProvider, .maiaCloudSubscription, .standaloneOpenRouter, .geminiAPICLI:
                     return route.shortLabel
-                case .localEngine, .claudeCLISubscription, .codexCLISubscription:
+                case .localEngine, .claudeCLISubscription, .codexCLISubscription, .googleColab:
                     break
                 }
             }
@@ -1810,7 +1831,9 @@ struct WorkspaceStudioView: View {
                     .padding(Theme.space3)
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity)
         .background(Theme.windowBackground)
+        .clipped()
     }
 
     private var emptyStudioState: some View {
@@ -2461,6 +2484,9 @@ struct WorkspaceStudioView: View {
             }
             return "Start a 24/7 run on \(app.api.serverLabel) in \(store.activeWorkspaceName)…"
         }
+        if store.mode == .chat {
+            return "Message \(activeRouteLabel)…"
+        }
         return "Ask \(activeRouteLabel) to inspect, plan, or edit \(store.activeWorkspaceName)…"
     }
 
@@ -2552,8 +2578,35 @@ struct WorkspaceStudioView: View {
                 if !isCloud {
                     let cuEnabled = store.computerUseEnabled
                     let nocaLive = app.nocaStore.clusterStatus.isComputerRunning
-                    Button {
-                        store.toggleComputerUseInStudio(app: app)
+                    Menu {
+                        Button {
+                            store.setComputerUseMode(enabled: false, app: app)
+                        } label: {
+                            Label(cuEnabled ? "Turn Off Computer Use" : "Off (Current)", systemImage: cuEnabled ? "xmark.circle" : "checkmark")
+                        }
+                        Divider()
+                        Button {
+                            store.setComputerUseMode(enabled: true, scope: .browserOnly, app: app)
+                        } label: {
+                            Label(
+                                "Browser Only",
+                                systemImage: (cuEnabled && store.computerControlScope == .browserOnly) ? "checkmark" : "globe"
+                            )
+                        }
+                        Button {
+                            store.setComputerUseMode(enabled: true, scope: .allOpenApps, app: app)
+                        } label: {
+                            Label(
+                                "Full Desktop (All Open Apps)",
+                                systemImage: (cuEnabled && store.computerControlScope == .allOpenApps) ? "checkmark" : "macwindow.on.rectangle"
+                            )
+                        }
+                        Divider()
+                        Button {
+                            app.pendingSelection = .computerUse
+                        } label: {
+                            Label("Computer Use Permissions & Setup…", systemImage: "gearshape")
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             if cuEnabled {
@@ -2563,10 +2616,13 @@ struct WorkspaceStudioView: View {
                                     .font(.system(size: 10))
                                     .foregroundStyle(palette.textSecondary)
                             }
-                            Text(cuEnabled ? "Computer Use · \(store.computerControlScope.displayName)" : "Computer Use")
+                            Text(cuEnabled ? "Computer Use · \(store.computerControlScope == .allOpenApps ? "Full Desktop" : "Browser Only")" : "Computer Use")
                                 .font(store.uiFont(11, weight: .medium))
                                 .foregroundStyle(cuEnabled ? palette.accentInk : palette.textSecondary)
                                 .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(cuEnabled ? palette.accentInk : palette.textMuted)
                         }
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
@@ -2580,10 +2636,9 @@ struct WorkspaceStudioView: View {
                         )
                         .fixedSize(horizontal: true, vertical: false)
                     }
-                    .buttonStyle(.plain)
-                    .help(cuEnabled
-                          ? "Computer Use is ON for this Code Studio session (NVIDIA NOCA + MacKeyboardBridge; Panic-Stop ⌃⌥⎋). Click to disable."
-                          : "Enable Computer Use in Code Studio so this coding agent can inspect windows, Accessibility trees, and drive Chromium/macOS apps via NVIDIA NOCA.")
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .help("Choose Computer Use scope for this session: Off, Browser Only, or Full Desktop (All Open Apps). Protected security apps stay blocked; Panic-Stop ⌃⌥⎋.")
                 }
 
                 if isCloud, let project = store.activeCloudProject {
@@ -2792,121 +2847,88 @@ struct WorkspaceStudioView: View {
 
     private var rightDockTabBar: some View {
         let allTabs = StudioInspectorTab.allCases
-        let innerAvailable = max(0, dockTabBarWidth - 16)
-        let overflowButtonReserve = 52.0 * max(1.0, store.uiFontScale)
-        let partition = StudioDockTabLayout.compute(
-            tabIDs: allTabs.map(\.id),
-            measuredWidths: measuredDockTabWidths,
-            selectedTabID: store.inspectorTab.id,
-            availableWidth: innerAvailable,
-            spacing: 4,
-            overflowControlWidth: overflowButtonReserve
-        )
-        let visibleTabs = partition.visible.compactMap { StudioInspectorTab(rawValue: $0) }
-        let overflowTabs = partition.overflow.compactMap { StudioInspectorTab(rawValue: $0) }
-        let overflowHasActivity = overflowTabs.contains { tab in
-            (tab == .files && store.gitStatus.dirtyCount > 0)
-                || (tab == .preview && (store.detectedPreviewURL != nil || store.selected3DModelURL != nil))
-                || (tab == .runs && !store.runHistory.isEmpty)
-                || (tab == .schedules && store.scheduledTasks.contains(where: \.isEnabled))
-        }
-
         return HStack(spacing: 4) {
-            ForEach(visibleTabs) { tab in
-                dockTabButton(for: tab)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(allTabs) { tab in
+                        dockTabButton(for: tab)
+                    }
+                }
+                .padding(.vertical, 1)
             }
+            .frame(minWidth: 0, maxWidth: .infinity)
 
-            Spacer(minLength: 4)
-
-            if !overflowTabs.isEmpty {
-                Menu {
-                    Section("More panels") {
-                        ForEach(overflowTabs) { tab in
-                            Button {
-                                store.inspectorTab = tab
-                                if tab == .runs {
-                                    store.refreshRunHistory()
-                                }
-                            } label: {
-                                Label(dockOverflowTitle(for: tab), systemImage: tab.iconName)
+            Menu {
+                Section("Switch panel") {
+                    ForEach(allTabs) { tab in
+                        Button {
+                            store.inspectorTab = tab
+                            if tab == .runs {
+                                store.refreshRunHistory()
                             }
+                        } label: {
+                            Label(dockOverflowTitle(for: tab), systemImage: tab.iconName)
                         }
                     }
+                }
 
+                Divider()
+
+                Section("Dock width") {
+                    Button("Narrow (240 pt)") {
+                        withAnimation(.easeOut(duration: 0.16)) { store.rightInspectorWidth = 240 }
+                    }
+                    Button("Compact (320 pt)") {
+                        withAnimation(.easeOut(duration: 0.16)) { store.rightInspectorWidth = 320 }
+                    }
+                    Button("Standard (480 pt)") {
+                        withAnimation(.easeOut(duration: 0.16)) { store.rightInspectorWidth = 480 }
+                    }
+                    Button("Wide (640 pt)") {
+                        withAnimation(.easeOut(duration: 0.16)) { store.rightInspectorWidth = 640 }
+                    }
                     Divider()
-
-                    Section("Dock width") {
-                        Button("Compact (280 pt)") {
-                            withAnimation(.easeOut(duration: 0.16)) { store.rightInspectorWidth = 280 }
-                        }
-                        Button("Show all tabs (480 pt)") {
-                            withAnimation(.easeOut(duration: 0.16)) { store.rightInspectorWidth = 480 }
-                        }
-                        Button("Wide (600 pt)") {
-                            withAnimation(.easeOut(duration: 0.16)) { store.rightInspectorWidth = 600 }
-                        }
-                        Button("Collapse right dock") {
-                            withAnimation(.easeOut(duration: 0.16)) { store.rightInspectorVisible = false }
-                        }
+                    Button("Hide right column") {
+                        withAnimation(.easeOut(duration: 0.16)) { store.rightInspectorVisible = false }
                     }
-                } label: {
-                    HStack(spacing: 3) {
-                        if overflowHasActivity {
-                            StatusDot(color: palette.accentInk, size: 5)
-                        }
-                        Text("+\(overflowTabs.count)")
-                            .font(store.uiMonospacedFont(10, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(palette.textSecondary)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(width: 24, height: 24)
                     .background(palette.raisedBackground, in: RoundedRectangle(cornerRadius: Theme.tagRadius))
                     .overlay(
                         RoundedRectangle(cornerRadius: Theme.tagRadius)
-                            .strokeBorder(palette.hairlineStrong, lineWidth: 0.75)
+                            .strokeBorder(palette.hairline, lineWidth: 0.75)
                     )
-                    .contentShape(.rect)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More dock panels: \(overflowTabs.map(\.rawValue).joined(separator: ", "))")
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("All dock panels and width presets")
+
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    store.rightInspectorVisible = false
+                }
+            } label: {
+                Image(systemName: "sidebar.right")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .background(palette.raisedBackground, in: RoundedRectangle(cornerRadius: Theme.tagRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.tagRadius)
+                            .strokeBorder(palette.hairline, lineWidth: 0.75)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Hide right column")
         }
         .padding(.horizontal, Theme.space2)
         .padding(.vertical, 6)
         .background(palette.cardBackground)
-        .onGeometryChange(for: Double.self) { proxy in
-            Double(proxy.size.width)
-        } action: { newWidth in
-            if abs(newWidth - dockTabBarWidth) > 0.5 {
-                dockTabBarWidth = newWidth
-            }
-        }
-        // Hidden measurement pass so every tab's true rendered width is known accurately across font scales & badge counts.
-        .background(alignment: .leading) {
-            HStack(spacing: 4) {
-                ForEach(allTabs) { tab in
-                    dockTabPillLabel(for: tab, active: true)
-                        .fixedSize()
-                        .onGeometryChange(for: Double.self) { proxy in
-                            Double(proxy.size.width)
-                        } action: { measured in
-                            if abs((measuredDockTabWidths[tab.id] ?? 0) - measured) > 0.5 {
-                                measuredDockTabWidths[tab.id] = measured
-                            }
-                        }
-                }
-            }
-            .fixedSize()
-            .hidden()
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
     }
 
     private func dockTabButton(for tab: StudioInspectorTab) -> some View {
@@ -3015,12 +3037,12 @@ struct WorkspaceStudioView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 3) {
                         if store.terminalLines.isEmpty {
-                            Text("Run shell commands in \(store.activeWorkspaceName)")
-                                .font(store.codeFont(sizeDelta: -0.5))
+                            Text("Interactive workspace shell — \(store.activeWorkspaceName)")
+                                .font(store.codeFont(sizeDelta: -1))
                                 .foregroundStyle(palette.textMuted)
-                                .padding(Theme.space3)
+                                .padding(.bottom, 4)
                         } else {
                             ForEach(Array(store.terminalLines.enumerated()), id: \.offset) { idx, line in
                                 Text(app.redactedDiagnostic(line))
@@ -3031,38 +3053,53 @@ struct WorkspaceStudioView: View {
                                     .id(idx)
                             }
                         }
+
+                        // Inline interactive command prompt right inside the terminal surface
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("$")
+                                .font(store.codeFont(sizeDelta: -0.5, weight: .semibold))
+                                .foregroundStyle(palette.accentInk)
+                                .fixedSize()
+                            TextField("Type a command…", text: $studio.terminalCommand)
+                                .textFieldStyle(.plain)
+                                .font(store.codeFont(sizeDelta: -0.5))
+                                .foregroundStyle(palette.textPrimary)
+                                .focused($terminalInputFocused)
+                                .onSubmit {
+                                    store.runTerminalCommand()
+                                    terminalInputFocused = true
+                                }
+                            if !store.terminalCommand.trimmingCharacters(in: .whitespaces).isEmpty {
+                                Button {
+                                    store.runTerminalCommand()
+                                    terminalInputFocused = true
+                                } label: {
+                                    Image(systemName: "return")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(palette.accentInk)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Run command (Return)")
+                            }
+                        }
+                        .padding(.top, store.terminalLines.isEmpty ? 0 : 6)
+                        .id("terminal-inline-prompt")
                     }
                     .padding(Theme.space3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .background(palette.codeBackground)
-                .onChange(of: store.terminalLines.count) { _, count in
-                    if count > 0 { proxy.scrollTo(count - 1, anchor: .bottom) }
+                .contentShape(.rect)
+                .onTapGesture {
+                    terminalInputFocused = true
+                }
+                .onAppear {
+                    terminalInputFocused = true
+                }
+                .onChange(of: store.terminalLines.count) { _, _ in
+                    proxy.scrollTo("terminal-inline-prompt", anchor: .bottom)
                 }
             }
-
-            Divider().overlay(palette.hairline)
-
-            HStack(spacing: 6) {
-                Text("$")
-                    .font(store.codeFont(sizeDelta: -0.5, weight: .semibold))
-                    .foregroundStyle(palette.accentInk)
-                TextField("Command…", text: $studio.terminalCommand)
-                    .textFieldStyle(.plain)
-                    .font(store.codeFont(sizeDelta: -0.5))
-                    .onSubmit { store.runTerminalCommand() }
-                Button {
-                    store.runTerminalCommand()
-                } label: {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 11))
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.mini)
-                .disabled(store.terminalCommand.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            .padding(.horizontal, Theme.space3)
-            .padding(.vertical, 8)
-            .background(Theme.cardBackground)
         }
     }
 

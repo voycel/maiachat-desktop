@@ -224,4 +224,90 @@ public enum StarterPluginsCatalog {
             ]
         ),
     ]
+
+    /// Popular verified open-source plugin & Agent Skills GitHub repositories (Claude Code, Hermes Agent,
+    /// Anthropic Skills, engineering workflows) that MaiaChat Desktop imports directly via GitHub preview.
+    public struct CommunityPluginRepository: Identifiable, Hashable, Sendable {
+        public let id: String
+        public let name: String
+        public let repoURL: String
+        public let ecosystem: String
+        public let license: String
+        public let summary: String
+
+        public init(
+            id: String,
+            name: String,
+            repoURL: String,
+            ecosystem: String,
+            license: String,
+            summary: String
+        ) {
+            self.id = id
+            self.name = name
+            self.repoURL = repoURL
+            self.ecosystem = ecosystem
+            self.license = license
+            self.summary = summary
+        }
+    }
+
+    public static let communityRepositories: [CommunityPluginRepository] = [
+        CommunityPluginRepository(
+            id: "anthropics-skills",
+            name: "Anthropic Agent Skills",
+            repoURL: "https://github.com/anthropics/skills",
+            ecosystem: "Claude Code · SKILL.md",
+            license: "Apache-2.0",
+            summary: "Official document & engineering skills (pdf, docx, pptx, xlsx, frontend-design, mcp-builder, skill-creator)"
+        ),
+        CommunityPluginRepository(
+            id: "anthropics-claude-plugins-official",
+            name: "Claude Code Official Plugins",
+            repoURL: "https://github.com/anthropics/claude-plugins-official",
+            ecosystem: "Claude Code",
+            license: "Apache-2.0",
+            summary: "Anthropic's official Claude Code plugin directory (commands, agents, MCP integrations, plugin-dev)"
+        ),
+        CommunityPluginRepository(
+            id: "nous-hermes-agent",
+            name: "Nous Hermes Agent Skills",
+            repoURL: "https://github.com/NousResearch/hermes-agent",
+            ecosystem: "Hermes Agent · SKILL.md",
+            license: "MIT",
+            summary: "200+ open-source SKILL.md workflows shipped with Nous Research's Hermes Agent"
+        ),
+        CommunityPluginRepository(
+            id: "nous-hermes-official-plugins",
+            name: "Hermes Official Plugins",
+            repoURL: "https://github.com/NousResearch/hermes-official-plugins",
+            ecosystem: "Hermes Agent",
+            license: "MIT",
+            summary: "First-party plugins maintained by Nous Research (Home Assistant, Spotify, integrations)"
+        ),
+        CommunityPluginRepository(
+            id: "addyosmani-agent-skills",
+            name: "Addy Osmani Agent Skills",
+            repoURL: "https://github.com/addyosmani/agent-skills",
+            ecosystem: "Agent Skills",
+            license: "MIT",
+            summary: "Senior-engineer workflow skills (/spec, /plan, /build, /test, /review, /ship)"
+        ),
+        CommunityPluginRepository(
+            id: "mattpocock-skills",
+            name: "Matt Pocock Engineering Skills",
+            repoURL: "https://github.com/mattpocock/skills",
+            ecosystem: "Agent Skills",
+            license: "MIT",
+            summary: "TDD, systematic bug diagnosis, and TypeScript/code-review agent skills"
+        ),
+        CommunityPluginRepository(
+            id: "anthropics-knowledge-work",
+            name: "Anthropic Knowledge Work Plugins",
+            repoURL: "https://github.com/anthropics/knowledge-work-plugins",
+            ecosystem: "Claude Code",
+            license: "Apache-2.0",
+            summary: "Role-based plugins for sales, legal, data analysis, product, and engineering"
+        ),
+    ]
 }

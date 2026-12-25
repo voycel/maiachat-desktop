@@ -100,6 +100,8 @@ struct StudioRoutePickerPopover: View {
                     localEnginesList
                 case .subscriptions:
                     subscriptionsList
+                case .googleColab:
+                    googleColabList
                 case .cloudProviders:
                     cloudProvidersList
                 }
@@ -110,7 +112,7 @@ struct StudioRoutePickerPopover: View {
 
             footerStrip
         }
-        .frame(width: 450, height: 470)
+        .frame(width: 470, height: 480)
         .onAppear {
             if !didInitCategory {
                 didInitCategory = true
@@ -134,7 +136,9 @@ struct StudioRoutePickerPopover: View {
             }
         }
         .task(id: category) {
-            if category == .cloudProviders {
+            if category == .googleColab {
+                await app.colabStore.refreshStatus(silent: true)
+            } else if category == .cloudProviders {
                 if app.signedIn && (app.cloudWallet == nil || app.cloudGatewayModels.isEmpty) {
                     await app.loadCloudCredits()
                 }
@@ -149,7 +153,7 @@ struct StudioRoutePickerPopover: View {
 
     private var orderedCategories: [StudioRouteCategory] {
         if studioStore.executionTarget == .maiaCloud {
-            return [.cloudProviders, .subscriptions, .localEngines]
+            return [.cloudProviders, .subscriptions, .googleColab, .localEngines]
         }
         return StudioRouteCategory.allCases
     }
@@ -158,6 +162,7 @@ struct StudioRoutePickerPopover: View {
         switch category {
         case .localEngines: "Filter local engines and models…"
         case .subscriptions: "Filter Claude Code, Codex, Copilot, subscriptions…"
+        case .googleColab: "Filter Colab GPU models…"
         case .cloudProviders: "Search OpenRouter, Anthropic, OpenAI, Gemini, DeepSeek…"
         }
     }
@@ -798,7 +803,11 @@ struct StudioRoutePickerPopover: View {
 
             Button("Keys & Subs…") {
                 dismiss()
-                app.openSettings(tab: category == .subscriptions ? .subscriptions : .apiKeys)
+                if category == .googleColab {
+                    app.pendingSelection = .googleColab
+                } else {
+                    app.openSettings(tab: category == .subscriptions ? .subscriptions : .apiKeys)
+                }
             }
             .buttonStyle(.borderless)
             .font(.system(size: 11.5))
@@ -809,9 +818,203 @@ struct StudioRoutePickerPopover: View {
         .background(Theme.cardBackground)
     }
 
+    // MARK: - Tab 3: Google Colab GPU
+
+    private var googleColabList: some View {
+        @Bindable var colab = app.colabStore
+        return VStack(spacing: 0) {
+            // Live balance & GPU summary strip
+            HStack(spacing: 8) {
+                StatusDot(
+                    color: colab.isShowingIdleWarning ? Theme.working : (colab.isConnected ? Theme.done : Theme.textMuted),
+                    size: 7
+                )
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text(colab.isConnected ? "Google Colab · \(colab.activeConnection?.accelerator.shortTag ?? "GPU")" : "Google Colab GPU")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                        if let usage = colab.usage, !app.broadcastCleanMode {
+                            StudioTag(
+                                text: String(format: "%.1f CU", usage.currentBalance),
+                                foreground: usage.meetsPaidToSRequirement ? Theme.done : Theme.working,
+                                monospaced: true
+                            )
+                        }
+                    }
+                    Text(colab.isConnected
+                         ? "127.0.0.1 tunnel · Idle stop after \(colab.config.idleTimeoutMinutes)m + \(colab.config.warningCountdownSeconds / 60)m countdown"
+                         : "Use Google AI Pro / Ultra Compute Units for chat, coding, images & video")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button("Colab Studio") {
+                    dismiss()
+                    app.pendingSelection = .googleColab
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(.horizontal, Theme.space3)
+            .padding(.vertical, 8)
+            .background(Theme.cardBackground)
+            Divider().overlay(Theme.hairline)
+
+            if colab.isConnected {
+                let filteredChat = colab.chatModels.filter { model in
+                    trimmedQuery.isEmpty || model.id.localizedCaseInsensitiveContains(trimmedQuery)
+                }
+                List {
+                    if !filteredChat.isEmpty {
+                        Section("Chat & Coding on Colab") {
+                            ForEach(filteredChat) { model in
+                                let target = StudioRouteTarget.googleColab(modelID: model.id, displayName: model.id)
+                                routeRow(
+                                    target: target,
+                                    title: model.id,
+                                    subtitle: "Google Colab \(colab.activeConnection?.accelerator.rawValue ?? "GPU") · streaming & tools",
+                                    badgeText: model.ready ? "Ready" : "Loading",
+                                    badgeColor: model.ready ? Theme.done : Theme.working,
+                                    monospacedTitle: true
+                                )
+                            }
+                        }
+                    }
+                    if !colab.mediaModels.isEmpty {
+                        Section("Image & Video Tools Ready") {
+                            ForEach(colab.mediaModels, id: \.id) { media in
+                                HStack(spacing: 8) {
+                                    Image(systemName: media.modality == .video ? "film" : "photo")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Theme.accentInk)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(media.remoteID ?? media.name)
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .foregroundStyle(Theme.textPrimary)
+                                            .lineLimit(1)
+                                        Text("Available in chat via \(media.modality == .video ? "generate_video" : "generate_image") and Media Studio")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(Theme.textMuted)
+                                    }
+                                    Spacer()
+                                    StudioTag(text: media.modality == .video ? "Video" : "Image", foreground: Theme.done)
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.inset)
+            } else {
+                // Quick-configure & start right inside the model picker!
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Theme.space3) {
+                        if !colab.cliStatus.isInstalled {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Google Colab CLI not installed")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text("Install Google's official Apache-2.0 Colab CLI once to connect your paid Colab Compute Units.")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.textSecondary)
+                                Button(colab.isInstallingCLI ? "Installing…" : "Install Colab CLI") {
+                                    colab.installOrUpdateCLI()
+                                }
+                                .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+                                .disabled(colab.isInstallingCLI)
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Picker("GPU", selection: $colab.config.accelerator) {
+                                    ForEach(ColabAccelerator.allCases.filter(\.isGPU)) { gpu in
+                                        Text("\(gpu.displayName) (\(gpu.vramGB) GB · ~\(String(format: "%.1f", gpu.estimatedCURatePerHour)) CU/hr)")
+                                            .tag(gpu)
+                                    }
+                                }
+                                .controlSize(.small)
+
+                                Picker("Workload", selection: $colab.config.workloadMode) {
+                                    ForEach(ColabWorkloadMode.allCases) { mode in
+                                        Text(mode.displayName).tag(mode)
+                                    }
+                                }
+                                .controlSize(.small)
+
+                                Picker("Storage", selection: $colab.config.storageMode) {
+                                    ForEach(ColabModelStorageMode.allCases) { mode in
+                                        Text(mode.displayName).tag(mode)
+                                    }
+                                }
+                                .controlSize(.small)
+
+                                if colab.config.workloadMode.enablesChat {
+                                    Picker("Chat model", selection: $colab.config.chatModelRepoID) {
+                                        ForEach(ColabModelCatalog.chatPresets) { preset in
+                                            Text("\(preset.displayName) (\(preset.minimumVRAMGB) GB+)").tag(preset.repoID)
+                                        }
+                                    }
+                                    .controlSize(.small)
+                                }
+
+                                if colab.isStarting, let msg = colab.startProgressMessage {
+                                    HStack(spacing: 6) {
+                                        ProgressView().controlSize(.mini)
+                                        Text(msg)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(Theme.accentInk)
+                                    }
+                                } else if let err = colab.error {
+                                    Text(app.redactedDiagnostic(err))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.danger)
+                                }
+
+                                HStack(spacing: 8) {
+                                    if colab.usage == nil {
+                                        Button("Sign in with Google…") {
+                                            colab.launchOfficialGoogleSignIn()
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+                                    if colab.isStarting {
+                                        Button("Cancel", role: .cancel) { colab.cancelStart() }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                    } else {
+                                        Button("Start Colab Runtime") {
+                                            colab.startRuntime()
+                                        }
+                                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+                                        .disabled(app.broadcastCleanMode || colab.usage?.meetsPaidToSRequirement == false)
+                                    }
+                                    Spacer()
+                                    Button("Full Setup…") {
+                                        dismiss()
+                                        app.pendingSelection = .googleColab
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.accentInk)
+                                }
+                            }
+                        }
+                    }
+                    .padding(Theme.space3)
+                }
+            }
+        }
+    }
+
     private func refreshCatalogs() {
         refreshingCloud = true
         Task {
+            if category == .googleColab {
+                await app.colabStore.refreshStatus(silent: false)
+                refreshingCloud = false
+                return
+            }
             if app.signedIn {
                 await app.loadModels(refresh: true)
                 await app.loadCloudCredits()

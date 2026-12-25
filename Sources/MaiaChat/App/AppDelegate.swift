@@ -59,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         app.localAPI?.stop()
         app.mediaStore.queue.stop()
         app.nocaStore.stopAllOnTermination()
+        app.colabStore.stopOnAppTermination()
         app.bridge.stop()
         let controller = app.engineStore.controller
         let semaphore = DispatchSemaphore(value: 0)

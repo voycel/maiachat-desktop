@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MaiaCore
 
@@ -244,25 +245,192 @@ extension WorkspaceStudioStore {
 
     var pinnedSidebarSessions: [LocalSession] {
         sessions
-            .filter(\.pinned)
+            .filter { $0.pinned && !$0.archived }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
     var activeSidebarSessions: [LocalSession] {
         sessions
-            .filter { !$0.pinned && isSessionActive($0) }
+            .filter { !$0.pinned && !$0.archived && isSessionActive($0) }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
     var idleSidebarSessions: [LocalSession] {
         sessions
             .filter { session in
-                guard !session.pinned && !isSessionActive(session) else { return false }
+                guard !session.pinned && !session.archived && !isSessionActive(session) else { return false }
                 let hasContent = !session.messages.isEmpty || session.hasUnread
-                let hasCustomTitle = session.title != "New Local Chat" && session.title != "New Coding Thread"
+                let hasCustomTitle = session.title != "New Local Chat" && session.title != "New Coding Thread" && session.title != "New Chat"
                 return hasContent || hasCustomTitle
             }
             .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    var archivedSidebarSessions: [LocalSession] {
+        sessions
+            .filter(\.archived)
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// Returns all non-archived sessions associated with a local project folder (for the expandable Projects tree).
+    func sessions(forWorkspacePath path: String) -> [LocalSession] {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        return sessions
+            .filter { session in
+                guard !session.archived, let ws = session.workspacePath, !ws.isEmpty else { return false }
+                let candidate = URL(fileURLWithPath: ws).standardizedFileURL.path
+                guard candidate == normalized else { return false }
+                let hasContent = !session.messages.isEmpty || session.hasUnread || session.pinned || isSessionActive(session)
+                let hasCustomTitle = session.title != "New Local Chat" && session.title != "New Coding Thread" && session.title != "New Chat"
+                return hasContent || hasCustomTitle
+            }
+            .sorted { lhs, rhs in
+                if lhs.pinned != rhs.pinned { return lhs.pinned }
+                return lhs.updatedAt > rhs.updatedAt
+            }
+    }
+
+    func renameSession(id sessionID: String, title rawTitle: String) {
+        let cleaned = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        if let idx = sessions.firstIndex(where: { $0.id == sessionID }) {
+            sessions[idx].title = cleaned
+        }
+        Task { [weak self] in
+            guard let self, var target = await self.sessionStore.session(id: sessionID) else { return }
+            target.title = cleaned
+            try? await self.sessionStore.upsert(target)
+            self.sessions = await self.sessionStore.loadAll().filter { s in
+                guard let path = s.workspacePath, !path.isEmpty else { return true }
+                return !WorkspaceManager.isInternalAgentDirectory(path)
+            }
+        }
+    }
+
+    func toggleUnreadSession(_ sessionID: String) {
+        if let current = sessions.first(where: { $0.id == sessionID }), current.hasUnread {
+            markSessionRead(sessionID)
+        } else {
+            markSessionUnread(sessionID)
+        }
+    }
+
+    func setSessionArchived(_ sessionID: String, archived: Bool) {
+        if let idx = sessions.firstIndex(where: { $0.id == sessionID }) {
+            sessions[idx].archived = archived
+            if archived { sessions[idx].pinned = false }
+        }
+        notice = archived ? "Conversation archived" : "Conversation restored from archive"
+        Task { [weak self] in
+            guard let self, var target = await self.sessionStore.session(id: sessionID) else { return }
+            target.archived = archived
+            if archived { target.pinned = false }
+            try? await self.sessionStore.upsert(target)
+            self.sessions = await self.sessionStore.loadAll().filter { s in
+                guard let path = s.workspacePath, !path.isEmpty else { return true }
+                return !WorkspaceManager.isInternalAgentDirectory(path)
+            }
+        }
+    }
+
+    /// Forks a session by copying its messages, workspace, mode, and model route into a new session.
+    @discardableResult
+    func forkSession(_ sessionID: String) async -> LocalSession? {
+        let fetched: LocalSession?
+        if let local = sessions.first(where: { $0.id == sessionID }) {
+            fetched = local
+        } else {
+            fetched = await sessionStore.session(id: sessionID)
+        }
+        guard let source = fetched else { return nil }
+        snapshotActiveRuntimeToBackground()
+        let baseTitle = source.title.hasSuffix(" (Fork)") ? source.title : "\(source.title) (Fork)"
+        let forked = LocalSession(
+            title: baseTitle,
+            engineID: source.engineID,
+            modelID: source.modelID,
+            mode: source.mode,
+            workspacePath: source.workspacePath,
+            executionTarget: source.executionTarget,
+            cloudProjectID: source.cloudProjectID,
+            cloudTaskKey: nil,
+            messages: source.messages,
+            pinned: false,
+            archived: false,
+            hasUnread: false,
+            routeEndpointID: source.routeEndpointID,
+            routeProvider: source.routeProvider,
+            routeLabel: source.routeLabel
+        )
+        try? await sessionStore.upsert(forked)
+        sessions = await sessionStore.loadAll().filter { s in
+            guard let path = s.workspacePath, !path.isEmpty else { return true }
+            return !WorkspaceManager.isInternalAgentDirectory(path)
+        }
+        selectSession(forked, syncWorkspace: true)
+        notice = "Forked session “\(source.title)”"
+        return forked
+    }
+
+    /// Splits a session into a clean continuation thread carrying the latest exchange as context.
+    @discardableResult
+    func splitSession(_ sessionID: String) async -> LocalSession? {
+        let fetched: LocalSession?
+        if let local = sessions.first(where: { $0.id == sessionID }) {
+            fetched = local
+        } else {
+            fetched = await sessionStore.session(id: sessionID)
+        }
+        guard let source = fetched else { return nil }
+        snapshotActiveRuntimeToBackground()
+        let tailMessages = Array(source.messages.suffix(4))
+        let split = LocalSession(
+            title: "\(source.title) (Split)",
+            engineID: source.engineID,
+            modelID: source.modelID,
+            mode: source.mode,
+            workspacePath: source.workspacePath,
+            executionTarget: source.executionTarget,
+            cloudProjectID: source.cloudProjectID,
+            cloudTaskKey: nil,
+            messages: tailMessages,
+            pinned: false,
+            archived: false,
+            hasUnread: false,
+            routeEndpointID: source.routeEndpointID,
+            routeProvider: source.routeProvider,
+            routeLabel: source.routeLabel
+        )
+        try? await sessionStore.upsert(split)
+        sessions = await sessionStore.loadAll().filter { s in
+            guard let path = s.workspacePath, !path.isEmpty else { return true }
+            return !WorkspaceManager.isInternalAgentDirectory(path)
+        }
+        selectSession(split, syncWorkspace: true)
+        notice = "Split into a new thread from “\(source.title)”"
+        return split
+    }
+
+    func copySessionTranscript(_ sessionID: String) {
+        guard let source = sessions.first(where: { $0.id == sessionID }) else { return }
+        let body = source.messages.map { msg -> String in
+            let header = msg.role == .user ? "## User" : (msg.role == .assistant ? "## Assistant" : "## \(msg.role.rawValue.capitalized)")
+            return "\(header)\n\n\(msg.content)"
+        }.joined(separator: "\n\n---\n\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("# \(source.title)\n\n\(body)", forType: .string)
+        notice = "Copied transcript to clipboard"
+    }
+
+    func copyLastAssistantReply(_ sessionID: String) {
+        guard let source = sessions.first(where: { $0.id == sessionID }),
+              let last = source.messages.last(where: { $0.role == .assistant && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            notice = "No assistant reply to copy yet"
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(last.content, forType: .string)
+        notice = "Copied last reply to clipboard"
     }
 
     func markSessionUnread(_ sessionID: String) {

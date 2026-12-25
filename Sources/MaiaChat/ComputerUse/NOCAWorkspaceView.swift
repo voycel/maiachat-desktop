@@ -98,7 +98,7 @@ struct NOCAWorkspaceView: View {
                             )
                         }
                     }
-                    Text("Direct native macOS Accessibility & Chromium control on 127.0.0.1")
+                    Text("Direct native macOS Accessibility & Chromium control on 127.0.0.1 · Available to all models in Code Studio & Chat once enabled")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.textMuted)
                         .lineLimit(1)
@@ -344,6 +344,10 @@ struct NOCAWorkspaceView: View {
                 Text("macOS permissions required for desktop actions")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Theme.textPrimary)
+                Text("Once Accessibility and Screen Recording are enabled, every model in Code Studio and Chat can also use Computer Use (Browser Only or Full Desktop — All Open Apps) from the bottom toolbar.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: Theme.space3) {
                     prerequisiteItem(label: "Accessibility", met: perms.accessibilityGranted)
                     prerequisiteItem(label: "Screen Recording", met: perms.screenRecordingGranted)

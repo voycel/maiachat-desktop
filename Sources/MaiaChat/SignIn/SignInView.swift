@@ -203,6 +203,16 @@ struct SignInView: View {
             .controlSize(.large)
             .disabled(busy)
 
+            Button {
+                googleViaSystemBrowser()
+            } label: {
+                Text("Or open Google sign-in in your default browser")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(busy)
+
             HStack(spacing: Theme.space2) {
                 Rectangle().fill(Theme.hairline).frame(height: 1)
                 Text("or email")
@@ -293,7 +303,7 @@ struct SignInView: View {
     }
 
     /// PKCE: uses AppKit `ASWebAuthenticationSession` with shared browser cookies, falling back cleanly
-    /// to opening the system browser (`maiachat://` callback handled in `AppDelegate`) on any non-cancel failure.
+    /// to opening the system browser (`maiachat://` callback handled in `AppDelegate`) on launch failures only.
     private func google() {
         busy = true
         error = nil
@@ -315,28 +325,72 @@ struct SignInView: View {
 
             app.pendingGooglePKCEVerifier = verifier
 
+            // Step 1: obtain callback URL from ASWebAuthenticationSession (fall back to default browser ONLY on session launch error).
+            let callback: URL
             do {
-                let callback = try await authController.authenticate(url: startURL, callbackScheme: "maiachat")
-                let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                if let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty {
-                    app.pendingGooglePKCEVerifier = nil
-                    try await app.signInWithGoogle(code: code, verifier: verifier)
-                    if isSheet { dismiss() }
-                } else {
-                    app.pendingGooglePKCEVerifier = nil
-                    error = items.first(where: { $0.name == "error" })?.value ?? "Google sign-in didn't finish"
-                }
+                callback = try await authController.authenticate(url: startURL, callbackScheme: "maiachat")
             } catch let failure as ASWebAuthenticationSessionError where failure.code == .canceledLogin {
+                // Keep verifier briefly in case macOS LaunchServices routed `maiachat://` to AppDelegate instead.
+                return
+            } catch {
+                NSWorkspace.shared.open(startURL)
+                statusNotice = "Opened Google sign-in in your browser — return here after approving"
+                return
+            }
+
+            // Step 2: exchange one-time PKCE code with the server and always surface real errors visibly.
+            let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            guard let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
                 app.pendingGooglePKCEVerifier = nil
+                let rawErr = items.first(where: { $0.name == "error" })?.value ?? ""
+                error = Self.friendlyGoogleAuthError(rawErr)
+                return
+            }
+
+            do {
+                try await app.signInWithGoogle(code: code, verifier: verifier)
+                if isSheet { dismiss() }
             } catch let apiError as APIError {
                 app.pendingGooglePKCEVerifier = nil
                 self.error = apiError.message
             } catch {
-                // Non-cancel ASWebAuthenticationSession failure: fall back cleanly to system browser.
-                // Keep `app.pendingGooglePKCEVerifier` alive so `AppDelegate.application(_:open:)` finishes PKCE exchange.
-                NSWorkspace.shared.open(startURL)
-                statusNotice = "Opened Google sign-in in your browser — return here after approving"
+                app.pendingGooglePKCEVerifier = nil
+                self.error = "Google sign-in exchange failed: \(error.localizedDescription)"
             }
+        }
+    }
+
+    private func googleViaSystemBrowser() {
+        error = nil
+        statusNotice = nil
+        let verifier = PKCE.makeVerifier()
+        do {
+            guard let url = try app.googleStartURL(challenge: PKCE.challenge(for: verifier), server: server) else {
+                error = "Could not build Google sign-in URL"
+                return
+            }
+            app.pendingGooglePKCEVerifier = verifier
+            NSWorkspace.shared.open(url)
+            statusNotice = "Opened Google sign-in in your default browser — approve there to return automatically"
+        } catch {
+            self.error = (error as? APIError)?.message ?? error.localizedDescription
+        }
+    }
+
+    private static func friendlyGoogleAuthError(_ code: String) -> String {
+        switch code {
+        case "expired":
+            "Google sign-in cookie expired or was blocked in the web sheet. Try 'open Google sign-in in your default browser' below."
+        case "signin_failed":
+            "Google sign-in did not establish a browser session. Try 'open Google sign-in in your default browser' below."
+        case "google_unavailable":
+            "Google sign-in is not configured on this server."
+        case "google_failed":
+            "Google declined or cancelled sign-in."
+        case "":
+            "Google sign-in did not return an authorization code. Try opening sign-in in your default browser."
+        default:
+            "Google sign-in failed (\(code))."
         }
     }
 }

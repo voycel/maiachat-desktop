@@ -13,6 +13,7 @@ public struct LocalSession: Identifiable, Codable, Hashable, Sendable {
     public var cloudTaskKey: String?
     public var messages: [LocalChatMessage]
     public var pinned: Bool
+    public var archived: Bool
     public var hasUnread: Bool
     public var lastStoppedAt: Date?
     public var lastError: String?
@@ -37,6 +38,7 @@ public struct LocalSession: Identifiable, Codable, Hashable, Sendable {
         cloudTaskKey: String? = nil,
         messages: [LocalChatMessage] = [],
         pinned: Bool = false,
+        archived: Bool = false,
         hasUnread: Bool = false,
         lastStoppedAt: Date? = nil,
         lastError: String? = nil,
@@ -60,6 +62,7 @@ public struct LocalSession: Identifiable, Codable, Hashable, Sendable {
         self.cloudTaskKey = cloudTaskKey
         self.messages = messages
         self.pinned = pinned
+        self.archived = archived
         self.hasUnread = hasUnread
         self.lastStoppedAt = lastStoppedAt
         self.lastError = lastError
@@ -75,7 +78,7 @@ public struct LocalSession: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, engineID, modelID, mode, workspacePath, executionTarget
-        case cloudProjectID, cloudTaskKey, messages, pinned, hasUnread, lastStoppedAt, lastError
+        case cloudProjectID, cloudTaskKey, messages, pinned, archived, hasUnread, lastStoppedAt, lastError
         case lastStatus, lastSenderIsArchon, startedByArchon, routeEndpointID
         case routeProvider, routeLabel, createdAt, updatedAt
     }
@@ -93,6 +96,7 @@ public struct LocalSession: Identifiable, Codable, Hashable, Sendable {
         self.cloudTaskKey = try c.decodeIfPresent(String.self, forKey: .cloudTaskKey)
         self.messages = try c.decodeIfPresent([LocalChatMessage].self, forKey: .messages) ?? []
         self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        self.archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         self.hasUnread = try c.decodeIfPresent(Bool.self, forKey: .hasUnread) ?? false
         self.lastStoppedAt = try c.decodeIfPresent(Date.self, forKey: .lastStoppedAt)
         self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)

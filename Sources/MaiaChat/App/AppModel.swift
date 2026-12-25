@@ -117,6 +117,8 @@ final class AppModel {
     let archonStore = ArchonStore()
     /// Manages native macOS Computer Control powered by NVIDIA NOCA (`127.0.0.1:18800/18801`).
     let nocaStore = NOCAStore()
+    /// Manages paid Google Colab GPU runtimes, loopback SSH tunnel, model caching, and idle protection.
+    let colabStore = ColabStore()
     /// Manages portable plugins (`~/.maiachat/plugins/` & workspace `.maiachat/plugins/`).
     let pluginManager = PluginManager()
     private(set) var installedPlugins: [InstalledPlugin] = []
@@ -171,6 +173,7 @@ final class AppModel {
         engineStore.startBackgroundMonitoring()
         archonStore.configure(app: self)
         nocaStore.configure(app: self)
+        colabStore.configure(app: self)
         applyLaunchDestinationOverrides()
         Task { [weak self] in
             guard let self else { return }
@@ -194,13 +197,16 @@ final class AppModel {
         if args.contains("--open-computer-use") || args.contains("--open-noca") {
             pendingSelection = .computerUse
         }
+        if args.contains("--open-colab") {
+            pendingSelection = .googleColab
+        }
         if let tabArg = args.first(where: { $0.hasPrefix("--archon-tab=") }) {
             let value = String(tabArg.dropFirst("--archon-tab=".count)).lowercased()
             switch value {
-            case "logs": archonStore.activeTabRawValue = "Logs"
-            case "learnings": archonStore.activeTabRawValue = "Learnings"
+            case "receipts", "logs": archonStore.activeTabRawValue = "Receipts"
+            case "policies", "learnings": archonStore.activeTabRawValue = "Policies"
             case "sessions": archonStore.activeTabRawValue = "Sessions"
-            default: archonStore.activeTabRawValue = "Chat"
+            default: archonStore.activeTabRawValue = "Command"
             }
             pendingSelection = .archon
         }
@@ -305,7 +311,7 @@ final class AppModel {
     /// One model per conversation, shared by every window that shows it.
     func chat(for item: SidebarItem, draft: UUID) -> ChatModel? {
         switch item {
-        case .archon, .plugins, .localEngines, .codeStudio, .mediaStudio, .computerUse, .session, .project, .cloudProject, .harnesses, .routines, .activity:
+        case .archon, .plugins, .localEngines, .googleColab, .codeStudio, .mediaStudio, .computerUse, .session, .project, .cloudProject, .harnesses, .routines, .activity:
             nil
         case .maia: maiaBot.map(chat(bot:)) ?? chat(for: .newChat, draft: draft)
         case .newChat: chat(key: "draft:\(draft)", conversationId: nil, agent: .maia, model: defaultModel())
@@ -435,8 +441,9 @@ final class AppModel {
             cloudGatewayModels = []
             return
         }
+        let cachedGatewayKey = MaiaStudioKeyStore().load()
         async let walletTask = try? api.fetchCloudWallet()
-        async let catalogTask = try? api.fetchCloudGatewayModels()
+        async let catalogTask = try? api.fetchCloudGatewayModels(apiKey: cachedGatewayKey)
         let (wallet, models) = await (walletTask, catalogTask)
         if let wallet {
             cloudWallet = wallet

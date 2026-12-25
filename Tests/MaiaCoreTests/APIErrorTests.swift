@@ -20,6 +20,12 @@ struct APIErrorTests {
         #expect(!APIError.isSessionLoss(status: 401, body: Data(#"{"code":"CREDENTIAL_MISSING"}"#.utf8)))
         #expect(!APIError.isSessionLoss(status: 401, body: Data(#"{"code":"ACCOUNT_NOT_CONNECTED"}"#.utf8)))
         #expect(!APIError.isSessionLoss(status: 403, body: Data()))
+
+        // Regression test: exact OpenAI-style 401 envelope returned by GET /api/v1/models without Bearer API key.
+        let gateway401 = Data(#"{"error":{"message":"Missing API key. Provide it as a Bearer token or x-api-key header.","type":"authentication_error","code":"missing_api_key"}}"#.utf8)
+        #expect(APIError.code(from: gateway401) == "missing_api_key")
+        #expect(APIError.message(status: 401, body: gateway401).contains("Missing API key"))
+        #expect(!APIError.isSessionLoss(status: 401, body: gateway401))
     }
 
     @Test func shouldUseServerMessageWhenBodyHasOne() {

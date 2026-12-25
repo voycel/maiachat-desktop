@@ -17,6 +17,11 @@ struct SidebarView: View {
     @ViewState private var editingAgent: Bot?
     @ViewState private var renamingChat: Conversation?
     @ViewState private var renameDraft = ""
+    @ViewState private var renamingSession: LocalSession?
+    @ViewState private var renameSessionDraft = ""
+    @ViewState private var hoveredSessionID: String?
+    @ViewState private var expandedProjectPaths: Set<String> = []
+    @ViewState private var showArchivedSessions = false
     @ViewState private var confirmingClearAllChats = false
     @ViewState private var clearingAllChats = false
     @ViewState private var showAllIdleSessions = false
@@ -65,6 +70,19 @@ struct SidebarView: View {
                 renamingChat = nil
             }
         }
+        .alert("Rename session", isPresented: Binding(
+            get: { renamingSession != nil },
+            set: { if !$0 { renamingSession = nil } }
+        )) {
+            TextField("Session title", text: $renameSessionDraft)
+            Button("Cancel", role: .cancel) { renamingSession = nil }
+            Button("Save") {
+                if let sess = renamingSession {
+                    app.studioStore.renameSession(id: sess.id, title: renameSessionDraft)
+                }
+                renamingSession = nil
+            }
+        }
         .alert(
             "Clear all \(app.plainConversations.count) \(app.plainConversations.count == 1 ? "chat" : "chats")?",
             isPresented: $confirmingClearAllChats
@@ -88,11 +106,11 @@ struct SidebarView: View {
     }
 
     @ViewBuilder private var sections: some View {
-        // Primary top actions (Antigravity / Codex / Claude proven hierarchy)
+        // Primary top actions (Chat vs Code clarity)
         Section {
             Button {
                 Task {
-                    await app.studioStore.createNewSession(engineStore: app.engineStore)
+                    await app.studioStore.createNewChatSession(engineStore: app.engineStore)
                     if let sid = app.studioStore.activeSessionID {
                         selection = .session(sid)
                     } else {
@@ -101,11 +119,11 @@ struct SidebarView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "plus")
+                    Image(systemName: "square.and.pencil")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.accentInk)
                         .frame(width: 18)
-                    Text("New Session")
+                    Text("New Chat")
                         .font(app.studioStore.uiFont(13, weight: .medium))
                         .foregroundStyle(Theme.textPrimary)
                     Spacer(minLength: 0)
@@ -117,6 +135,7 @@ struct SidebarView: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .help("Start a fresh direct Chat session (no coding workspace required)")
 
             ArchonSidebarRow(selection: $selection)
                 .tag(SidebarItem.archon)
@@ -128,6 +147,31 @@ struct SidebarView: View {
         Section("Local Studio") {
             localEnginesRow
                 .tag(SidebarItem.localEngines)
+            HStack(spacing: 8) {
+                Image(systemName: "cloud.bolt")
+                    .font(.system(size: 14))
+                    .foregroundStyle(app.colabStore.isConnected ? Theme.accentInk : Theme.textSecondary)
+                    .frame(width: 18)
+                Text("Google Colab")
+                    .font(app.studioStore.uiFont(13, weight: .medium))
+                Spacer()
+                if !app.recordingMode {
+                    if app.colabStore.isShowingIdleWarning {
+                        Text(app.colabStore.formattedCountdown)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.working)
+                        StatusDot(color: Theme.working, size: 6)
+                    } else if let conn = app.colabStore.activeConnection {
+                        Text(conn.accelerator.rawValue)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(Theme.textMuted)
+                        StatusDot(color: Theme.done, size: 6)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+            .tag(SidebarItem.googleColab)
             codeStudioRow
                 .tag(SidebarItem.codeStudio)
             HStack(spacing: 8) {
@@ -138,6 +182,10 @@ struct SidebarView: View {
                 Text("Media Studio")
                     .font(app.studioStore.uiFont(13, weight: .medium))
                 Spacer()
+                if !app.recordingMode && app.mediaStore.isDownloadingModel {
+                    StatusDot(color: Theme.accentInk, size: 6)
+                        .help("Downloading \(app.mediaStore.activeDownloadRepoID ?? "media model") in background")
+                }
             }
             .padding(.vertical, 2)
             .tag(SidebarItem.mediaStudio)
@@ -208,6 +256,39 @@ struct SidebarView: View {
             }
         }
 
+        let archived = app.studioStore.archivedSidebarSessions
+        if !archived.isEmpty {
+            Section {
+                Button {
+                    showArchivedSessions.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: showArchivedSessions ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.textMuted)
+                            .frame(width: 12)
+                        Image(systemName: "archivebox")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textMuted)
+                        Text("Archived (\(archived.count))")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.textMuted)
+                        Spacer()
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+
+                if showArchivedSessions {
+                    ForEach(archived) { session in
+                        studioSessionRow(session, group: .idle)
+                            .tag(SidebarItem.session(session.id))
+                            .contextMenu { sessionContextMenu(session) }
+                    }
+                }
+            }
+        }
+
         Section("Projects") {
             ForEach(app.studioStore.cloudProjects) { project in
                 cloudProjectRow(project)
@@ -239,17 +320,30 @@ struct SidebarView: View {
             let workspaces = app.studioStore.recentWorkspaces
             let visibleWorkspaces = showAllProjects ? workspaces : Array(workspaces.prefix(6))
             ForEach(visibleWorkspaces) { bookmark in
-                projectRow(bookmark)
+                let projectSessions = app.studioStore.sessions(forWorkspacePath: bookmark.path)
+                let isExpanded = expandedProjectPaths.contains(bookmark.path)
+
+                projectRow(bookmark, sessionCount: projectSessions.count, isExpanded: isExpanded)
                     .tag(SidebarItem.project(bookmark.path))
                     .contextMenu {
-                        Button("New Coding Thread") {
+                        Button("New Coding Session") {
                             Task {
                                 await app.studioStore.openWorkspace(bookmark.url, syncSession: false)
-                                await app.studioStore.createNewSession(engineStore: app.engineStore)
+                                await app.studioStore.createNewCodeSession(engineStore: app.engineStore)
+                                expandedProjectPaths.insert(bookmark.path)
                                 if let sid = app.studioStore.activeSessionID {
                                     selection = .session(sid)
                                 } else {
                                     selection = .project(bookmark.path)
+                                }
+                            }
+                        }
+                        if !projectSessions.isEmpty {
+                            Button(isExpanded ? "Collapse Sessions" : "Show \(projectSessions.count) Sessions") {
+                                if isExpanded {
+                                    expandedProjectPaths.remove(bookmark.path)
+                                } else {
+                                    expandedProjectPaths.insert(bookmark.path)
                                 }
                             }
                         }
@@ -267,6 +361,23 @@ struct SidebarView: View {
                             }
                         }
                     }
+
+                if isExpanded {
+                    if projectSessions.isEmpty {
+                        Text("No sessions in this project yet")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textMuted)
+                            .padding(.leading, 26)
+                            .padding(.vertical, 2)
+                    } else {
+                        ForEach(projectSessions.prefix(12)) { sess in
+                            studioSessionRow(sess, group: sess.pinned ? .pinned : (app.studioStore.isSessionActive(sess) ? .active : .idle))
+                                .padding(.leading, 18)
+                                .tag(SidebarItem.session(sess.id))
+                                .contextMenu { sessionContextMenu(sess) }
+                        }
+                    }
+                }
             }
 
             if workspaces.count > 6 {
@@ -514,33 +625,74 @@ struct SidebarView: View {
         .help("cloud://\(project.workspaceSlug) · \(app.api.serverLabel)")
     }
 
-    private func projectRow(_ bookmark: WorkspaceBookmark) -> some View {
+    private func projectRow(_ bookmark: WorkspaceBookmark, sessionCount: Int, isExpanded: Bool) -> some View {
         let isActiveProject = app.studioStore.executionTarget == .thisMac
             && app.studioStore.workspaceURL?.path == bookmark.path
         let branch = app.studioStore.workspaceBranches[bookmark.path]
             ?? (isActiveProject ? app.studioStore.gitStatus.branch : nil)
 
-        return HStack(spacing: 8) {
+        return HStack(spacing: 6) {
+            Button {
+                if isExpanded {
+                    expandedProjectPaths.remove(bookmark.path)
+                } else {
+                    expandedProjectPaths.insert(bookmark.path)
+                }
+            } label: {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Theme.textMuted)
+                    .frame(width: 12, height: 18)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help(isExpanded ? "Collapse project sessions" : "Expand project sessions")
+
             Image(systemName: isActiveProject ? "folder.fill" : "folder")
                 .font(.system(size: 13))
                 .foregroundStyle(isActiveProject ? Theme.accentInk : Theme.textSecondary)
-                .frame(width: 18)
+                .frame(width: 16)
             Text(bookmark.name)
                 .font(.system(size: 13, weight: isActiveProject ? .medium : .regular))
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .layoutPriority(1)
             Spacer(minLength: 4)
+            if sessionCount > 0 {
+                Text("\(sessionCount)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textMuted)
+            }
             if let branch, !branch.isEmpty {
                 Text(branch)
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(Theme.textMuted)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .padding(.horizontal, 5)
+                    .padding(.horizontal, 4)
                     .padding(.vertical, 1)
                     .background(Theme.raisedBackground.opacity(0.8), in: RoundedRectangle(cornerRadius: 4))
-                    .frame(maxWidth: 84, alignment: .trailing)
+                    .frame(maxWidth: 46, alignment: .trailing)
             }
+            Button {
+                Task {
+                    await app.studioStore.openWorkspace(bookmark.url, syncSession: false)
+                    await app.studioStore.createNewCodeSession(engineStore: app.engineStore)
+                    expandedProjectPaths.insert(bookmark.path)
+                    if let sid = app.studioStore.activeSessionID {
+                        selection = .session(sid)
+                    }
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Theme.textMuted)
+                    .frame(width: 16, height: 16)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("New session in \(bookmark.name)")
         }
         .padding(.vertical, 2)
         .help(app.redactedPath(bookmark.path))
@@ -580,7 +732,9 @@ struct SidebarView: View {
                 .frame(width: 18)
             Text("Code Studio")
                 .font(app.studioStore.uiFont(13, weight: .medium))
-            Spacer()
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
+            Spacer(minLength: 4)
             if !app.recordingMode && app.studioStore.concurrentActiveCount > 0 {
                 HStack(spacing: 4) {
                     StatusDot(color: Theme.done, size: 6)
@@ -592,12 +746,31 @@ struct SidebarView: View {
                 .help("\(app.studioStore.concurrentActiveCount) coding thread(s) running concurrently")
             } else if !app.broadcastCleanMode, let branch = app.studioStore.sidebarBranchBadge {
                 Text(branch)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(Theme.textMuted)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: 88, alignment: .trailing)
+                    .frame(maxWidth: 48, alignment: .trailing)
             }
+            Button {
+                Task {
+                    await app.studioStore.createNewCodeSession(engineStore: app.engineStore)
+                    if let sid = app.studioStore.activeSessionID {
+                        selection = .session(sid)
+                    } else {
+                        selection = .codeStudio
+                    }
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 18, height: 18)
+                    .background(Theme.raisedBackground.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("Start a new Code Studio session")
         }
         .padding(.vertical, 2)
     }
@@ -634,8 +807,9 @@ struct SidebarView: View {
         let isRunning = status == .running
         let needsApproval = status == .waitingApproval
         let showUnreadBlueDot = !app.recordingMode && (session.hasUnread || needsApproval)
+        let isHovered = hoveredSessionID == session.id
 
-        return HStack(spacing: 7) {
+        return HStack(spacing: 6) {
             if group == .pinned {
                 Image(systemName: "pin.fill")
                     .font(.system(size: 10))
@@ -647,6 +821,11 @@ struct SidebarView: View {
             } else if needsApproval {
                 StatusDot(color: Theme.working, size: 6)
                     .frame(width: 12)
+            } else if session.mode == .chat {
+                Image(systemName: "bubble.left")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.textMuted)
+                    .frame(width: 12)
             }
 
             Text(session.title)
@@ -657,7 +836,35 @@ struct SidebarView: View {
 
             Spacer(minLength: 4)
 
-            if showUnreadBlueDot {
+            if isHovered {
+                HStack(spacing: 2) {
+                    Button {
+                        app.studioStore.setSessionArchived(session.id, archived: !session.archived)
+                    } label: {
+                        Image(systemName: session.archived ? "tray.and.arrow.up" : "archivebox")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 20, height: 20)
+                            .background(Theme.raisedBackground.opacity(0.9), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .buttonStyle(.plain)
+                    .help(session.archived ? "Restore Conversation" : "Archive Conversation")
+
+                    Menu {
+                        sessionContextMenu(session)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 20, height: 20)
+                            .contentShape(.rect)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Session actions")
+                }
+            } else if showUnreadBlueDot {
                 Circle()
                     .fill(Color.accentColor)
                     .frame(width: 7, height: 7)
@@ -674,26 +881,96 @@ struct SidebarView: View {
             }
         }
         .padding(.vertical, 2)
+        .contentShape(.rect)
+        .onHover { hovering in
+            if hovering {
+                hoveredSessionID = session.id
+            } else if hoveredSessionID == session.id {
+                hoveredSessionID = nil
+            }
+        }
         .help(session.workspacePath.map { "\(session.title) · \(URL(fileURLWithPath: $0).lastPathComponent)" } ?? session.title)
     }
 
     @ViewBuilder
     private func sessionContextMenu(_ session: LocalSession) -> some View {
-        Button(session.pinned ? "Unpin Session" : "Pin Session") {
+        Button {
+            renameSessionDraft = session.title
+            renamingSession = session
+        } label: {
+            Label("Rename", systemImage: "pencil")
+        }
+
+        Button {
             app.studioStore.togglePinSession(session.id)
+        } label: {
+            Label(session.pinned ? "Unpin" : "Pin", systemImage: session.pinned ? "pin.slash" : "pin")
         }
-        if session.hasUnread {
-            Button("Mark as Read") {
-                app.studioStore.markSessionRead(session.id)
-            }
+
+        Button {
+            app.studioStore.toggleUnreadSession(session.id)
+        } label: {
+            Label(session.hasUnread ? "Mark Read" : "Mark Unread", systemImage: "text.bubble")
         }
-        if app.studioStore.isSessionActive(session) {
-            Button("Stop Run") {
-                app.studioStore.stopSessionRun(sessionID: session.id)
-            }
-        }
+
         Divider()
-        Button("Delete Session", role: .destructive) {
+
+        Menu {
+            Button("Copy Transcript (Markdown)") {
+                app.studioStore.copySessionTranscript(session.id)
+            }
+            Button("Copy Last Reply") {
+                app.studioStore.copyLastAssistantReply(session.id)
+            }
+            if let path = session.workspacePath, !path.isEmpty {
+                Button("Copy Project Path") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(path, forType: .string)
+                    app.studioStore.notice = "Copied project path"
+                }
+            }
+        } label: {
+            Label("Copy", systemImage: "doc.on.doc")
+        }
+
+        Button {
+            Task {
+                if let forked = await app.studioStore.forkSession(session.id) {
+                    selection = .session(forked.id)
+                }
+            }
+        } label: {
+            Label("Fork", systemImage: "arrow.triangle.branch")
+        }
+
+        Button {
+            Task {
+                if let split = await app.studioStore.splitSession(session.id) {
+                    selection = .session(split.id)
+                }
+            }
+        } label: {
+            Label("Split", systemImage: "rectangle.split.2x1")
+        }
+
+        if app.studioStore.isSessionActive(session) {
+            Divider()
+            Button {
+                app.studioStore.stopSessionRun(sessionID: session.id)
+            } label: {
+                Label("Stop Run", systemImage: "stop.circle")
+            }
+        }
+
+        Divider()
+
+        Button {
+            app.studioStore.setSessionArchived(session.id, archived: !session.archived)
+        } label: {
+            Label(session.archived ? "Unarchive" : "Archive", systemImage: session.archived ? "tray.and.arrow.up" : "archivebox")
+        }
+
+        Button(role: .destructive) {
             let wasSelected = selection == .session(session.id)
             Task {
                 await app.studioStore.deleteSession(session)
@@ -701,6 +978,8 @@ struct SidebarView: View {
                     selection = .codeStudio
                 }
             }
+        } label: {
+            Label("Delete", systemImage: "trash")
         }
     }
 

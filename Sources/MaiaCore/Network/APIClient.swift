@@ -95,8 +95,14 @@ public final class APIClient {
     }
 
     private func keep(_ newSession: NativeSession) throws {
-        try store?.save(newSession)
+        // Always establish the live in-memory session first; Keychain ACL mismatch on ad-hoc rebuilds
+        // should never silently discard a valid Google OAuth sign-in.
         session = newSession
+        do {
+            try store?.save(newSession)
+        } catch {
+            // Keep active session in memory even if Login Keychain refuses overwrite under ad-hoc signing.
+        }
     }
 
     // MARK: JSON calls
@@ -140,8 +146,16 @@ public final class APIClient {
     }
 
     /// Fetches the MaiaChat Cloud `/api/v1/models` catalog (frontier, open-weight, and uncensored ZDR models).
-    public func fetchCloudGatewayModels() async throws -> [CloudGatewayModel] {
-        let response: CloudGatewayModelsResponse = try await get("/api/v1/models", cache: false)
+    /// Note: `/api/v1/models` is an API-key-authenticated gateway endpoint, so a `401` here must NEVER
+    /// invalidate the user's Better Auth login session cookie.
+    public func fetchCloudGatewayModels(apiKey: String? = nil) async throws -> [CloudGatewayModel] {
+        var req = try request("/api/v1/models")
+        if let apiKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty {
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        let data = try await checked(req, checkSessionLoss: false)
+        offline = false
+        let response = try decoder.decode(CloudGatewayModelsResponse.self, from: data)
         return response.cloudModels
     }
 
@@ -317,15 +331,17 @@ public final class APIClient {
         return request
     }
 
-    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func perform(_ request: URLRequest, checkSessionLoss: Bool = true) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await urlSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError(status: 0, message: "No response from MaiaChat.") }
-        checkAuth(status: http.statusCode, body: data)
+        if checkSessionLoss {
+            checkAuth(status: http.statusCode, body: data)
+        }
         return (data, http)
     }
 
-    private func checked(_ request: URLRequest) async throws -> Data {
-        let (data, http) = try await perform(request)
+    private func checked(_ request: URLRequest, checkSessionLoss: Bool = true) async throws -> Data {
+        let (data, http) = try await perform(request, checkSessionLoss: checkSessionLoss)
         guard (200..<300).contains(http.statusCode) else {
             throw APIError(status: http.statusCode, message: APIError.message(status: http.statusCode, body: data),
                            code: APIError.code(from: data))

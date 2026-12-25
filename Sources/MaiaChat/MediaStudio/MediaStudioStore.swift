@@ -7,7 +7,15 @@ import UniformTypeIdentifiers
     enum Tab: String, CaseIterable { case images = "Images", video = "Video", library = "Library", queue = "Queue" }
     var tab = Tab.images
     var showEngines = false
+    var showModelDownloader = false
+    var downloaderModality: MediaModelDescriptor.Modality = .image
+    var activeDownloadRepoID: String?
+    var activeDownloadDestination: String?
+    var downloadLines: [String] = []
+    var isDownloadingModel = false
+    var downloadSucceeded: Bool?
     var advanced = false
+    @ObservationIgnored private var modelDownloadTask: Task<Void, Never>?
     var settings = MediaSettings()
     var selectedID = ""
     var selectedVideoID = ""
@@ -17,7 +25,9 @@ import UniformTypeIdentifiers
         get { videoSettings.video ?? VideoSettings() }
         set { videoSettings.video = newValue }
     }
-    var videos: [MediaModelDescriptor] { (models + remote.media).filter { $0.modality == .video } }
+    var colabMedia = [MediaModelDescriptor]()
+    var allAvailableModels: [MediaModelDescriptor] { models + remote.media + colabMedia }
+    var videos: [MediaModelDescriptor] { allAvailableModels.filter { $0.modality == .video } }
     var selectedVideo: MediaModelDescriptor? { videos.first { $0.id == selectedVideoID } }
 
     func selectVideo(_ id: String) {
@@ -96,7 +106,7 @@ import UniformTypeIdentifiers
             .flatMap { try? MediaEngineCatalog(directory: $0) }
     }
 
-    var images: [MediaModelDescriptor] { (models + remote.media).filter { $0.modality == .image } }
+    var images: [MediaModelDescriptor] { allAvailableModels.filter { $0.modality == .image } }
     var selected: MediaModelDescriptor? { images.first { $0.id == selectedID } }
     var asset: MediaAsset? { queue.assets.first { $0.id == selectedAsset } ?? queue.assets.first }
     var commands: [String: URL] { installations.reduce(into: [:]) { $0.merge($1.commands) { old, _ in old } } }
@@ -117,6 +127,63 @@ import UniformTypeIdentifiers
             tab = .video
         }
         showEngines = false
+    }
+
+    func startModelDownload(repoID rawRepoID: String, modality targetModality: MediaModelDescriptor.Modality) {
+        let trimmed = rawRepoID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isDownloadingModel else { return }
+
+        let plan: MediaModelDownloadPlan
+        do {
+            plan = try MediaModelDownloadCatalog.makeDownloadPlan(repoID: trimmed, modality: targetModality)
+        } catch {
+            downloadLines = [error.localizedDescription]
+            downloadSucceeded = false
+            return
+        }
+
+        activeDownloadRepoID = plan.repoID
+        activeDownloadDestination = plan.destinationDirectory.path
+        downloadLines = ["Downloading \(plan.repoID) → \(plan.destinationDirectory.path)"]
+        downloadSucceeded = nil
+        isDownloadingModel = true
+        status = "Downloading \(plan.repoID) in background…"
+
+        modelDownloadTask?.cancel()
+        modelDownloadTask = Task { [weak self] in
+            guard let self else { return }
+            let stream = MediaModelDownloadCatalog.streamDownload(plan: plan)
+            var succeeded = false
+            for await line in stream {
+                if Task.isCancelled { break }
+                self.downloadLines.append(line)
+                if self.downloadLines.count > 200 {
+                    self.downloadLines.removeFirst(self.downloadLines.count - 200)
+                }
+                if line.contains("succeeded (exit 0)") {
+                    succeeded = true
+                }
+            }
+            self.isDownloadingModel = false
+            self.modelDownloadTask = nil
+            if !Task.isCancelled {
+                self.downloadSucceeded = succeeded
+                if succeeded {
+                    self.status = "Downloaded \(plan.repoID) — scanning Media Studio…"
+                    self.scan()
+                } else {
+                    self.status = nil
+                }
+            }
+        }
+    }
+
+    func cancelModelDownload() {
+        modelDownloadTask?.cancel()
+        modelDownloadTask = nil
+        isDownloadingModel = false
+        status = nil
+        downloadLines.append("Download cancelled.")
     }
 
     func copyModelToInternalSSD(_ model: MediaModelDescriptor) {
@@ -225,7 +292,12 @@ import UniformTypeIdentifiers
                 let volumes = (fm.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes) ?? [])
                     .filter { $0.path.hasPrefix("/Volumes/") && $0.resolvingSymlinksInPath().path != "/" }
                     .sorted { $0.path < $1.path }
-                let roots = standard + extra + volumes.filter { enabled.contains($0.path) }
+                let aiModelsBase = LocalEngineScanner.defaultAIModelsDirectory(homeDirectory: home)
+                let legacyMediaRoots = [
+                    aiModelsBase.appending(path: "images"),
+                    aiModelsBase.appending(path: "video"),
+                ].filter { fm.fileExists(atPath: $0.path) }
+                let roots = standard + legacyMediaRoots + extra + volumes.filter { enabled.contains($0.path) }
                 let scanner = MediaModelScanner(roots: roots, commands: commands,
                                                 available: UnifiedMemoryCoordinator.budget(MacMemoryTelemetry.sample()))
                 var found = picked == nil ? scanner.scan() : []
@@ -292,7 +364,7 @@ import UniformTypeIdentifiers
     /// Snapshot of currently ready local & remote image/video models for Code Studio system prompts.
     func capabilitySummary(localAPIBaseURL: String? = nil) -> MediaStudioCapabilitySummary {
         MediaStudioCapabilitySummary.from(
-            models: models + remote.media,
+            models: allAvailableModels,
             selectedImageID: selectedID.isEmpty ? nil : selectedID,
             selectedVideoID: selectedVideoID.isEmpty ? nil : selectedVideoID,
             hasScanned: hasCompletedInitialScan,
@@ -339,7 +411,7 @@ import UniformTypeIdentifiers
         studio: WorkspaceStudioStore
     ) async -> MediaStudioToolResult {
         await ensureScannedForTools()
-        let allModels = models + remote.media
+        let allModels = allAvailableModels
         let resolved = MediaStudioToolBridge.resolveModel(
             query: request.modelQuery,
             among: allModels,
@@ -425,7 +497,7 @@ import UniformTypeIdentifiers
         studio: WorkspaceStudioStore
     ) async -> MediaStudioToolResult {
         await ensureScannedForTools()
-        let allModels = models + remote.media
+        let allModels = allAvailableModels
         let resolved = MediaStudioToolBridge.resolveModel(
             query: request.modelQuery,
             among: allModels,
@@ -527,8 +599,8 @@ import UniformTypeIdentifiers
     func generate(_ retry: MediaJob? = nil) {
         do {
             let id = retry?.request.model.id ?? selectedID
-            guard let model = (models + remote.media).first(where: { $0.id == id }) else {
-                throw MediaFailure(id.hasPrefix("maia-remote:") ? "Reconnect the original GPU server and retry." : "Reconnect the model folder and rescan.")
+            guard let model = allAvailableModels.first(where: { $0.id == id }) else {
+                throw MediaFailure(id.hasPrefix("maia-remote:") ? "Reconnect Google Colab or the GPU server and retry." : "Reconnect the model folder and rescan.")
             }
             let request = try MediaRequest(model: model, settings: retry?.request.settings ?? settings, commands: commands)
             selectedAsset = queue.enqueue(request, owner: retry?.owner)
@@ -538,8 +610,8 @@ import UniformTypeIdentifiers
     }
 
     func reuse(_ asset: MediaAsset) {
-        if asset.settings.engine == .remote && !remote.media.contains(where: { $0.id == asset.modelID }) {
-            error = "Reconnect the original GPU server to reuse these settings."
+        if asset.settings.engine == .remote && !(remote.media + colabMedia).contains(where: { $0.id == asset.modelID }) {
+            error = "Reconnect Google Colab or the original GPU server to reuse these settings."
             return
         }
         if asset.settings.video != nil, let model = videos.first(where: { $0.id == asset.modelID }) {

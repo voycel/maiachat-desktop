@@ -3,6 +3,7 @@ enum SidebarItem: Hashable, Codable {
     case archon
     case plugins
     case localEngines
+    case googleColab
     case codeStudio
     case mediaStudio
     case computerUse
@@ -26,6 +27,7 @@ enum SettingsTab: String, Hashable, CaseIterable, Identifiable {
     case appearance = "Appearance"
     case plugins = "Plugins"
     case apiKeys = "API Keys"
+    case googleColab = "Google Colab"
     case remoteGPU = "Remote GPU"
     case localAPI = "Local API Server"
     case subscriptions = "Subscriptions"

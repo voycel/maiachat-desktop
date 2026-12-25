@@ -288,11 +288,24 @@ public struct MediaJob: Identifiable, Codable, Sendable {
     private let render: Render
     public var remoteClient: RemoteGPUClient? {
         willSet {
-            if remoteClient !== newValue {
-                for job in jobs where job.request.engine == .remote { cancel(job.id) }
+            if remoteClient !== newValue, let oldID = remoteClient?.configuration.credentialID {
+                for job in jobs where job.request.engine == .remote && job.request.model.url.host == oldID {
+                    cancel(job.id)
+                }
             }
         }
     }
+    public var colabClient: RemoteGPUClient? {
+        willSet {
+            if colabClient !== newValue, let oldID = colabClient?.configuration.credentialID {
+                for job in jobs where job.request.engine == .remote && job.request.model.url.host == oldID {
+                    cancel(job.id)
+                }
+            }
+        }
+    }
+    /// Optional hook fired on Colab media activity so the idle-credit watchdog resets during renders.
+    @ObservationIgnored public var onColabActivity: (@MainActor (String) -> Void)?
     private var journal: URL { library.root.appending(path: ".jobs.json") }
     public private(set) var persistenceError: String?
     private var recoveryPending = false
@@ -512,8 +525,23 @@ public struct MediaJob: Identifiable, Codable, Sendable {
                     Task { @MainActor in self.update(job.id) { $0.advance(to: fraction) } }
                 }
                 if job.request.engine == .remote {
-                    guard let remoteClient else { throw MediaFailure("Reconnect the GPU server.") }
-                    try await remoteClient.render(job.request, to: url, progress: progress)
+                    let targetHost = job.request.model.url.host
+                    let isColab = colabClient?.configuration.credentialID == targetHost
+                    let chosenClient: RemoteGPUClient? = [remoteClient, colabClient]
+                        .compactMap { $0 }
+                        .first { $0.configuration.credentialID == targetHost }
+                    guard let chosenClient else {
+                        throw MediaFailure(isColab ? "Reconnect Google Colab." : "Reconnect the GPU server.")
+                    }
+                    if isColab { onColabActivity?("Rendering \(job.request.model.name)") }
+                    let trackedProgress: @Sendable (Double) -> Void = { fraction in
+                        progress(fraction)
+                        if isColab {
+                            Task { @MainActor in self.onColabActivity?("Rendering on Colab GPU") }
+                        }
+                    }
+                    try await chosenClient.render(job.request, to: url, progress: trackedProgress)
+                    if isColab { onColabActivity?("Finished Colab render") }
                 } else {
                     try await render(job.request, url, progress)
                 }

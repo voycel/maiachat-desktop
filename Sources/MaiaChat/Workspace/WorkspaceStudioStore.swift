@@ -148,18 +148,20 @@ enum StudioInspectorTab: String, CaseIterable, Identifiable {
 enum StudioRouteCategory: String, CaseIterable, Identifiable {
     case localEngines = "Local Engines"
     case subscriptions = "Subscriptions"
+    case googleColab = "Colab"
     case cloudProviders = "Cloud Providers"
 
     var id: String { rawValue }
 }
 
 /// Unified model route supporting all Local Engines, Mac CLI & Cloud Subscriptions,
-/// and all Cloud Providers (standalone OpenRouter + MaiaChat Cloud catalog).
+/// Google Colab GPUs, and all Cloud Providers (standalone OpenRouter + MaiaChat Cloud catalog).
 enum StudioRouteTarget: Codable, Hashable, Sendable {
     case localEngine(engineID: EngineID, modelID: String)
     case claudeCLISubscription(modelID: String, displayName: String)
     case codexCLISubscription(modelID: String, displayName: String)
     case geminiAPICLI(modelID: String, displayName: String)
+    case googleColab(modelID: String, displayName: String)
     case maiaCloudSubscription(modelID: String, displayName: String)
     case standaloneOpenRouter(modelID: String, displayName: String)
     case maiaCloudProvider(providerKey: String, providerName: String, modelID: String, displayName: String)
@@ -170,6 +172,8 @@ enum StudioRouteTarget: Codable, Hashable, Sendable {
             .localEngines
         case .claudeCLISubscription, .codexCLISubscription, .maiaCloudSubscription:
             .subscriptions
+        case .googleColab:
+            .googleColab
         case .standaloneOpenRouter, .maiaCloudProvider, .geminiAPICLI:
             .cloudProviders
         }
@@ -190,6 +194,8 @@ enum StudioRouteTarget: Codable, Hashable, Sendable {
             "OpenAI Codex"
         case .geminiAPICLI:
             "Gemini API"
+        case .googleColab:
+            "Google Colab"
         case .maiaCloudSubscription:
             "Cloud Subscription"
         case .standaloneOpenRouter:
@@ -206,6 +212,7 @@ enum StudioRouteTarget: Codable, Hashable, Sendable {
         case .claudeCLISubscription(_, let displayName),
              .codexCLISubscription(_, let displayName),
              .geminiAPICLI(_, let displayName),
+             .googleColab(_, let displayName),
              .maiaCloudSubscription(_, let displayName),
              .standaloneOpenRouter(_, let displayName),
              .maiaCloudProvider(_, _, _, let displayName):
@@ -221,6 +228,8 @@ enum StudioRouteTarget: Codable, Hashable, Sendable {
              .codexCLISubscription(_, let displayName),
              .maiaCloudSubscription(_, let displayName):
             displayName
+        case .googleColab(_, let displayName):
+            "Colab · \(displayName)"
         case .standaloneOpenRouter(_, let displayName):
             "OpenRouter · \(displayName)"
         case .geminiAPICLI(_, let displayName):
@@ -236,6 +245,8 @@ enum StudioRouteTarget: Codable, Hashable, Sendable {
             "cpu"
         case .claudeCLISubscription, .codexCLISubscription:
             "terminal"
+        case .googleColab:
+            "cloud.bolt"
         case .maiaCloudSubscription:
             "person.badge.key"
         case .standaloneOpenRouter:
@@ -258,6 +269,8 @@ enum StudioRouteTarget: Codable, Hashable, Sendable {
             ("codex-cli", "codex-cli", modelID, displayName)
         case .geminiAPICLI(let modelID, let displayName):
             ("gemini-api-cli", "gemini-api-cli", modelID, displayName)
+        case .googleColab(let modelID, let displayName):
+            ("google-colab", "google-colab", modelID, displayName)
         case .maiaCloudSubscription(let modelID, let displayName):
             ("maia-cloud-sub", "maia-cloud-sub", modelID, displayName)
         case .standaloneOpenRouter(let modelID, let displayName):
@@ -296,6 +309,9 @@ enum StudioRouteTarget: Codable, Hashable, Sendable {
         case "gemini-api-cli":
             let m = resolvedModelID.isEmpty ? "gemini-4-neon" : resolvedModelID
             return .geminiAPICLI(modelID: m, displayName: label ?? m)
+        case "google-colab":
+            guard !resolvedModelID.isEmpty else { return nil }
+            return .googleColab(modelID: resolvedModelID, displayName: label ?? resolvedModelID)
         case "maia-cloud-sub":
             guard !resolvedModelID.isEmpty else { return nil }
             return .maiaCloudSubscription(modelID: resolvedModelID, displayName: label ?? resolvedModelID)
@@ -1152,22 +1168,29 @@ final class WorkspaceStudioStore {
         settingsStore.save(snapshot)
     }
 
-    func toggleComputerUseInStudio(app: AppModel) {
-        computerUseEnabled.toggle()
-        if computerUseEnabled {
+    func setComputerUseMode(enabled: Bool, scope: ComputerControlScope? = nil, app: AppModel) {
+        if let scope {
+            computerControlScope = scope
+        }
+        computerUseEnabled = enabled
+        if enabled {
             if app.nocaStore.clusterStatus.controllersInstalled {
-                notice = "Computer Use enabled in Code Studio (\(computerControlScope.displayName)) — ensuring NOCA controllers are running."
+                notice = "Computer Use enabled (\(computerControlScope.displayName)) — ensuring NOCA controllers are running."
                 Task {
                     if !app.nocaStore.clusterStatus.isComputerRunning {
                         await app.nocaStore.startControllers()
                     }
                 }
             } else {
-                notice = "Computer Use enabled in Code Studio (\(computerControlScope.displayName)). Install NVIDIA NOCA in Computer Use for Accessibility tree & Chromium control."
+                notice = "Computer Use enabled (\(computerControlScope.displayName)). Open Computer Use in the sidebar to grant macOS permissions and install NVIDIA NOCA."
             }
         } else {
-            notice = "Computer Use disabled for Code Studio."
+            notice = "Computer Use disabled for this session."
         }
+    }
+
+    func toggleComputerUseInStudio(app: AppModel) {
+        setComputerUseMode(enabled: !computerUseEnabled, scope: nil, app: app)
     }
 
     func triggerComputerUsePanicStop(reason: String = "User triggered Panic-Stop (⌃⌥⎋)") {
@@ -2759,7 +2782,7 @@ final class WorkspaceStudioStore {
             return true
         case .standaloneOpenRouter(let modelID, _):
             return catalog.usable.contains(where: { $0.id == modelID || $0.id == "openrouter/\(modelID)" })
-        case .localEngine, .claudeCLISubscription, .codexCLISubscription, .geminiAPICLI:
+        case .localEngine, .claudeCLISubscription, .codexCLISubscription, .geminiAPICLI, .googleColab:
             return false
         }
     }
@@ -2773,7 +2796,7 @@ final class WorkspaceStudioStore {
                 if let match = catalog.usable.first(where: { $0.id == "openrouter/\(modelID)" || $0.id == modelID }) {
                     return match.id
                 }
-            case .localEngine, .claudeCLISubscription, .codexCLISubscription, .geminiAPICLI:
+            case .localEngine, .claudeCLISubscription, .codexCLISubscription, .geminiAPICLI, .googleColab:
                 break
             }
         }
@@ -2857,20 +2880,31 @@ final class WorkspaceStudioStore {
 
     // MARK: - Sessions
 
-    func createNewSession(engineStore: LocalEngineStore? = nil) async {
-        if executionTarget == .maiaCloud, let project = activeCloudProject {
+    func createNewSession(
+        engineStore: LocalEngineStore? = nil,
+        mode overrideMode: CodingAgentMode? = nil,
+        customTitle: String? = nil,
+        detachWorkspace: Bool = false
+    ) async {
+        if !detachWorkspace && executionTarget == .maiaCloud, let project = activeCloudProject {
             await createNewCloudSession(for: project, api: nil, catalog: ModelCatalog())
             return
         }
         snapshotActiveRuntimeToBackground()
-        let title = workspaceURL.map { "\($0.lastPathComponent) · New Thread" } ?? "New Coding Thread"
+        let chosenMode = overrideMode ?? mode
+        let chosenWorkspace = detachWorkspace ? nil : workspaceURL?.path
+        let defaultTitle: String = {
+            if let customTitle, !customTitle.isEmpty { return customTitle }
+            if chosenMode == .chat { return "New Chat" }
+            return workspaceURL.map { "\($0.lastPathComponent) · New Thread" } ?? "New Coding Thread"
+        }()
         let routeComp = primaryRoute?.persistedComponents
         let session = LocalSession(
-            title: title,
+            title: defaultTitle,
             engineID: selectedEngineID ?? engineStore?.liveEngines.first?.id,
             modelID: selectedModelID,
-            mode: mode,
-            workspacePath: workspaceURL?.path,
+            mode: chosenMode,
+            workspacePath: chosenWorkspace,
             executionTarget: .thisMac,
             routeEndpointID: routeComp?.endpointID,
             routeProvider: routeComp?.provider,
@@ -2879,6 +2913,25 @@ final class WorkspaceStudioStore {
         try? await sessionStore.upsert(session)
         sessions = await loadVisibleSessions()
         selectSession(session, syncWorkspace: false)
+    }
+
+    func createNewChatSession(engineStore: LocalEngineStore? = nil) async {
+        await createNewSession(
+            engineStore: engineStore,
+            mode: .chat,
+            customTitle: "New Chat",
+            detachWorkspace: true
+        )
+    }
+
+    func createNewCodeSession(engineStore: LocalEngineStore? = nil) async {
+        let codeMode: CodingAgentMode = (mode == .chat) ? .agent : mode
+        await createNewSession(
+            engineStore: engineStore,
+            mode: codeMode,
+            customTitle: nil,
+            detachWorkspace: false
+        )
     }
 
     func selectSession(_ session: LocalSession, syncWorkspace: Bool = true) {
@@ -3055,6 +3108,9 @@ final class WorkspaceStudioStore {
                 executableURL: URL(fileURLWithPath: execPath),
                 effort: claudeCLIEffort
             )
+
+        case .googleColab(let modelID, let displayName):
+            return try app.colabStore.localEndpointConfig(forModelID: modelID, displayName: displayName)
 
         case .maiaCloudSubscription(let modelID, let displayName):
             guard app.signedIn else {

@@ -167,4 +167,55 @@ struct APIClientIntegrationTests {
 
         try await client.revokeExternalAPIKey(id: created.id)
     }
+
+    @Test func shouldPreserveGoogleSessionWhenCloudGatewayModelsReturns401MissingAPIKey() async throws {
+        let server = try StubHTTPServer { method, path, _ in
+            switch (method, path) {
+            case ("POST", "/api/native/v1/auth/exchange"):
+                return (200, "application/json", #"{"cookieName":"__Secure-better-auth.session_token","cookieValue":"signed_tok_123","user":{"id":"u1","email":"alex@example.com","name":"Alex"}}"#)
+            case ("GET", "/api/native/v1/me"):
+                return (200, "application/json", #"{"user":{"id":"u1","email":"alex@example.com","name":"Alex"}}"#)
+            case ("GET", "/api/billing/wallet"):
+                return (404, "application/json", #"{"error":"Not found"}"#)
+            case ("GET", "/api/v1/models"):
+                return (401, "application/json", #"{"error":{"message":"Missing API key. Provide it as a Bearer token or x-api-key header.","type":"authentication_error","code":"missing_api_key"}}"#)
+            case ("GET", "/api/bots"):
+                return (200, "application/json", #"{"bots":[]}"#)
+            default:
+                return (404, "application/json", #"{"error":"Not found"}"#)
+            }
+        }
+        defer { server.stop() }
+
+        let base = URL(string: "http://127.0.0.1:\(server.port)")!
+        let tmpCache = FileManager.default.temporaryDirectory.appending(path: "maia-google-regression-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpCache) }
+        let store = KeychainStore(service: "com.maiachat.mac.test.google.\(UUID().uuidString)")
+        defer { store.clear() }
+
+        let client = APIClient(baseURL: base, store: store, userAgent: "MaiaChat-test/1", cacheDirectory: tmpCache)
+        var sessionLostCalled = false
+        client.onSessionLost = { sessionLostCalled = true }
+
+        // 1. Complete Google PKCE exchange
+        try await client.exchangeGoogleCode("code123", verifier: "verifier123")
+        #expect(client.signedIn)
+
+        // 2. Verify /api/native/v1/me succeeds
+        let me: Me = try await client.get("/api/native/v1/me", cache: false)
+        #expect(me.user.email == "alex@example.com")
+
+        // 3. Call /api/v1/models without an external API key (returns 401 missing_api_key)
+        _ = try? await client.fetchCloudGatewayModels(apiKey: nil)
+
+        // 4. Session MUST remain intact — never logged out!
+        #expect(!sessionLostCalled)
+        #expect(client.signedIn)
+
+        // 5. Subsequent authenticated endpoints still succeed with the session cookie
+        let botsPage: Bot.Page = try await client.get("/api/bots", cache: false)
+        #expect(botsPage.bots.isEmpty)
+        #expect(!sessionLostCalled)
+        #expect(client.signedIn)
+    }
 }

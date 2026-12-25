@@ -23,6 +23,12 @@ enum Tour {
         dir = URL(filePath: path)
         prefix = env["MAIACHAT_TOUR_PREFIX"] ?? ""
         Task {
+            if env["MAIACHAT_TOUR_MODE"] == "colab" {
+                await runColabTour(app)
+                log("colab tour finished")
+                NSApp.terminate(nil)
+                return
+            }
             let forceLocal = env["MAIACHAT_TOUR_MODE"] == "local"
                 || env["MAIACHAT_LOCAL_ONLY"] == "1"
                 || (env["MAIACHAT_TOUR_EMAIL"] == nil && !app.signedIn)
@@ -34,6 +40,83 @@ enum Tour {
             log("tour finished")
             NSApp.terminate(nil)
         }
+    }
+
+    private static func runColabTour(_ app: AppModel) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let savedAppearance = app.studioStore.presentation
+        defer { app.studioStore.presentation = savedAppearance }
+
+        app.appearance = .dark
+        if !app.isWorkspaceOpen {
+            app.enterLocalStudio(destination: .googleColab)
+        } else {
+            app.show(.googleColab)
+        }
+        await pause(1.2)
+        if let win = main() {
+            win.setContentSize(NSSize(width: 1440, height: 900))
+            win.center()
+            win.makeKeyAndOrderFront(nil)
+        }
+        await pause(1.2)
+        shot(main(), "01_colab_studio_dark")
+
+        // Preview connected G4 runtime + 5-minute idle countdown banner overlay
+        app.colabStore.applyDebugTourPreviewState(showWarning: true)
+        await pause(1.0)
+        shot(main(), "02_colab_connected_warning_dark")
+
+        // Route picker opened on Colab tab
+        let pickerWin = await hosted(
+            StudioRoutePickerPopover(
+                title: "Select Model",
+                selection: .googleColab(modelID: "Qwen/Qwen3-32B", displayName: "Qwen/Qwen3-32B"),
+                onSelect: { _ in },
+                onOpenHuggingFaceDownloader: {},
+                dismiss: {}
+            ).environment(app),
+            "Route Picker",
+            width: 470,
+            height: 480
+        )
+        shot(pickerWin, "03_colab_route_picker_dark")
+        pickerWin.close()
+
+        // Light theme check
+        app.appearance = .light
+        await pause(1.0)
+        shot(main(), "04_colab_connected_light")
+
+        // Settings window on Google Colab tab
+        app.appearance = .dark
+        app.selectedSettingsTab = .googleColab
+        let settingsWin = await hosted(SettingsView().environment(app), "Settings", width: 960, height: 660)
+        shot(settingsWin, "05_settings_colab_tab")
+        settingsWin.close()
+
+        // Code Studio with narrow right dock + inline Terminal window + Chat mode + Computer Use scope menu + Sidebar
+        app.show(.codeStudio)
+        app.studioStore.rightInspectorVisible = true
+        app.studioStore.rightInspectorWidth = 280
+        app.studioStore.inspectorTab = .terminal
+        await pause(1.2)
+        shot(main(), "06_code_studio_terminal_narrow_dock")
+
+        // Plugins tab with Open-Source Community Repositories
+        app.show(.plugins)
+        await pause(0.8)
+        shot(main(), "07_plugins_community_repos")
+
+        // Media Studio Hugging Face Model Downloader Sheet (Images + Uncensored/Standard)
+        let mediaDlWin = await hosted(
+            MediaModelDownloaderSheet(initialModality: .image, store: app.mediaStore).environment(app),
+            "Download Media Models",
+            width: 760,
+            height: 640
+        )
+        shot(mediaDlWin, "08_media_downloader_sheet")
+        mediaDlWin.close()
     }
 
     private static func runLocalStudioTour(_ app: AppModel, env: [String: String]) async {

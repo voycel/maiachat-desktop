@@ -15,7 +15,7 @@ public enum PluginManagerError: LocalizedError, Sendable {
         case .invalidPluginID(let id): "Invalid plugin id '\(id)'. Use lowercase alphanumeric characters and hyphens (3–64 chars)."
         case .unsupportedSchemaVersion(let v): "Unsupported plugin schemaVersion \(v) (expected 1)."
         case .trustRequired(let name): "Explicit user trust approval is required before enabling '\(name)'."
-        case .invalidGitHubURL(let raw): "Only https://github.com/<owner>/<repo> plugin URLs are supported (got '\(raw)')."
+        case .invalidGitHubURL(let raw): "Only https://github.com/<owner>/<repo> (or /tree/<branch>/<subdir>) URLs are supported (got '\(raw)')."
         case .gitOperationFailed(let detail): "Git operation failed: \(detail)"
         case .pathEscape(let detail): "Plugin path refused for safety: \(detail)"
         }
@@ -88,37 +88,82 @@ public final class PluginManager: Sendable {
         isTemporaryStage: Bool = false
     ) throws -> StagedPluginPreview {
         let fm = FileManager.default
-        let manifestURL = directoryURL.appending(path: "plugin.json")
-        guard fm.fileExists(atPath: manifestURL.path) else {
-            throw PluginManagerError.invalidManifest("Missing plugin.json in \(directoryURL.lastPathComponent)")
-        }
+        let nativeManifestURL = directoryURL.appending(path: "plugin.json")
+        let claudeManifestURL = directoryURL.appending(path: ".claude-plugin/plugin.json")
 
-        let manifestData = try Data(contentsOf: manifestURL)
         let manifest: PluginManifest
-        do {
-            manifest = try JSONDecoder().decode(PluginManifest.self, from: manifestData)
-        } catch {
-            throw PluginManagerError.invalidManifest(error.localizedDescription)
+        var digestParts: [Data] = []
+        var extraMCPPath: String?
+
+        if fm.fileExists(atPath: nativeManifestURL.path) {
+            let manifestData = try Data(contentsOf: nativeManifestURL)
+            do {
+                manifest = try JSONDecoder().decode(PluginManifest.self, from: manifestData)
+            } catch {
+                throw PluginManagerError.invalidManifest(error.localizedDescription)
+            }
+            guard manifest.schemaVersion == 1 else {
+                throw PluginManagerError.unsupportedSchemaVersion(manifest.schemaVersion)
+            }
+            guard PluginManifest.isValidPluginID(manifest.id) else {
+                throw PluginManagerError.invalidPluginID(manifest.id)
+            }
+            digestParts.append(manifestData)
+        } else if fm.fileExists(atPath: claudeManifestURL.path) {
+            let rawData = try Data(contentsOf: claudeManifestURL)
+            manifest = try Self.synthesizeManifestFromClaudePlugin(
+                data: rawData,
+                directoryURL: directoryURL,
+                sourceLabel: sourceLabel
+            )
+            digestParts.append(rawData)
+            if fm.fileExists(atPath: directoryURL.appending(path: ".mcp.json").path) {
+                extraMCPPath = ".mcp.json"
+            }
+        } else {
+            // Support pure SKILL.md / Agent Skills repositories (anthropics/skills, NousResearch/hermes-agent, etc.)
+            let tentativeID = Self.normalizedPluginID(from: directoryURL.lastPathComponent, sourceLabel: sourceLabel)
+            let foundSkills = discoverSkillsRecursively(in: directoryURL, pluginID: tentativeID)
+            let foundCommands = discoverCommands(in: directoryURL, pluginID: tentativeID)
+            guard !foundSkills.isEmpty || !foundCommands.isEmpty else {
+                throw PluginManagerError.invalidManifest(
+                    "Missing plugin.json, .claude-plugin/plugin.json, or SKILL.md files in \(directoryURL.lastPathComponent)"
+                )
+            }
+            let synthesized = PluginManifest(
+                schemaVersion: 1,
+                id: tentativeID,
+                name: Self.humanizePluginName(from: sourceLabel, fallbackFolder: directoryURL.lastPathComponent),
+                version: "1.0.0",
+                description: "Imported open-source Agent Skills bundle (\(foundSkills.count) skill\(foundSkills.count == 1 ? "" : "s")\(foundCommands.isEmpty ? "" : ", \(foundCommands.count) commands")).",
+                author: Self.extractGitHubOwner(from: sourceLabel) ?? "Community",
+                license: "See repository LICENSE",
+                homepage: sourceLabel.hasPrefix("https://") ? sourceLabel : nil,
+                capabilities: PluginCapabilities(
+                    skills: foundSkills.isEmpty ? [] : ["**/SKILL.md"],
+                    mcpServers: fm.fileExists(atPath: directoryURL.appending(path: ".mcp.json").path) ? ".mcp.json" : nil,
+                    commands: foundCommands.isEmpty ? [] : ["commands/*.md"]
+                ),
+                permissions: PluginPermissions(filesystem: .readOnly, network: false, shell: false)
+            )
+            manifest = synthesized
+            if let encoded = try? Self.stableManifestData(synthesized) {
+                digestParts.append(encoded)
+            }
+            if fm.fileExists(atPath: directoryURL.appending(path: ".mcp.json").path) {
+                extraMCPPath = ".mcp.json"
+            }
         }
 
-        guard manifest.schemaVersion == 1 else {
-            throw PluginManagerError.unsupportedSchemaVersion(manifest.schemaVersion)
-        }
-        guard PluginManifest.isValidPluginID(manifest.id) else {
-            throw PluginManagerError.invalidPluginID(manifest.id)
-        }
-
-        var digestParts: [Data] = [manifestData]
-
-        // Discover skills/*/SKILL.md (progressive disclosure)
-        let skills = discoverSkills(in: directoryURL, pluginID: manifest.id)
+        // Discover skills (supports skills/*/SKILL.md as well as nested SKILL.md packs)
+        let skills = discoverSkillsRecursively(in: directoryURL, pluginID: manifest.id)
 
         // Discover commands/*.md
         let commands = discoverCommands(in: directoryURL, pluginID: manifest.id)
 
-        // Inspect mcp.json if declared
+        // Inspect mcp.json or .mcp.json if declared
         var mcpServers: [PluginMCPServerSpec] = []
-        if let mcpRel = manifest.capabilities.mcpServers, !mcpRel.isEmpty {
+        if let mcpRel = manifest.capabilities.mcpServers ?? extraMCPPath, !mcpRel.isEmpty {
             let mcpURL = try safeRelativeURL(mcpRel, inside: directoryURL)
             if fm.fileExists(atPath: mcpURL.path) {
                 let mcpData = try Data(contentsOf: mcpURL)
@@ -271,6 +316,12 @@ public final class PluginManager: Sendable {
         }
         try fm.createDirectory(at: targetDir.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: preview.stagedDirectoryURL, to: targetDir)
+        // Materialize a normalized plugin.json for adapted Claude Code / SKILL.md repos so reloads & digest checks stay deterministic.
+        let targetManifestURL = targetDir.appending(path: "plugin.json")
+        if !fm.fileExists(atPath: targetManifestURL.path),
+           let manifestData = try? Self.stableManifestData(preview.manifest) {
+            try manifestData.write(to: targetManifestURL, options: .atomic)
+        }
         if preview.isTemporaryStage {
             try? fm.removeItem(at: preview.stagedDirectoryURL)
         }
@@ -278,19 +329,40 @@ public final class PluginManager: Sendable {
         return try finalizeInstall(preview: fresh, targetDir: targetDir, scope: scope, trust: trust)
     }
 
-    /// Shallow-clones a validated HTTPS GitHub repository into a temporary staging folder and inspects
-    /// its manifest/permissions WITHOUT running any hooks or MCP servers.
+    /// Shallow-clones a validated HTTPS GitHub repository (or `/tree/<branch>/<subdir>` path) into a temporary
+    /// staging folder and inspects its manifest/skills/permissions WITHOUT running any hooks or MCP servers.
     public func previewGitHubPlugin(repoURL: String) async throws -> StagedPluginPreview {
-        let cleaned = try Self.validateGitHubRepoURL(repoURL)
-        let tmpDir = FileManager.default.temporaryDirectory
+        let parsed = try Self.parseGitHubPluginURL(repoURL)
+        let cloneRoot = FileManager.default.temporaryDirectory
             .appending(path: "maiachat-plugin-gh-\(UUID().uuidString)", directoryHint: .isDirectory)
 
-        try await runGit(arguments: ["clone", "--depth", "1", "--", cleaned, tmpDir.path], workingDirectory: nil)
+        var cloneArgs = ["clone", "--depth", "1"]
+        if let branch = parsed.branch, !branch.isEmpty {
+            cloneArgs.append(contentsOf: ["--branch", branch])
+        }
+        cloneArgs.append(contentsOf: ["--", parsed.cloneURL, cloneRoot.path])
+        try await runGit(arguments: cloneArgs, workingDirectory: nil)
 
         do {
-            return try inspectPluginDirectory(tmpDir, sourceLabel: cleaned, isTemporaryStage: true)
+            let inspectURL: URL
+            if let subdir = parsed.subdirectory, !subdir.isEmpty {
+                let candidate = try safeRelativeURL(subdir, inside: cloneRoot)
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue else {
+                    throw PluginManagerError.invalidManifest("Subdirectory '\(subdir)' was not found in \(parsed.displayURL).")
+                }
+                // Copy subdirectory into its own clean temp stage so cleanup of cloneRoot never breaks install.
+                let subStage = FileManager.default.temporaryDirectory
+                    .appending(path: "maiachat-plugin-sub-\(UUID().uuidString)", directoryHint: .isDirectory)
+                try FileManager.default.copyItem(at: candidate, to: subStage)
+                try? FileManager.default.removeItem(at: cloneRoot)
+                inspectURL = subStage
+            } else {
+                inspectURL = cloneRoot
+            }
+            return try inspectPluginDirectory(inspectURL, sourceLabel: parsed.displayURL, isTemporaryStage: true)
         } catch {
-            try? FileManager.default.removeItem(at: tmpDir)
+            try? FileManager.default.removeItem(at: cloneRoot)
             throw error
         }
     }
@@ -330,7 +402,21 @@ public final class PluginManager: Sendable {
         try await runGit(arguments: ["pull", "--ff-only"], workingDirectory: targetDir)
     }
 
-    public static func validateGitHubRepoURL(_ raw: String) throws -> String {
+    public struct ParsedGitHubPluginURL: Equatable, Sendable {
+        public let owner: String
+        public let repo: String
+        public let branch: String?
+        public let subdirectory: String?
+        public var cloneURL: String { "https://github.com/\(owner)/\(repo).git" }
+        public var displayURL: String {
+            if let branch, let subdirectory {
+                return "https://github.com/\(owner)/\(repo)/tree/\(branch)/\(subdirectory)"
+            }
+            return "https://github.com/\(owner)/\(repo)"
+        }
+    }
+
+    public static func parseGitHubPluginURL(_ raw: String) throws -> ParsedGitHubPluginURL {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed),
               url.scheme?.lowercased() == "https",
@@ -338,7 +424,7 @@ public final class PluginManager: Sendable {
             throw PluginManagerError.invalidGitHubURL(raw)
         }
         let parts = url.pathComponents.filter { $0 != "/" }
-        guard parts.count == 2 else {
+        guard parts.count >= 2 else {
             throw PluginManagerError.invalidGitHubURL(raw)
         }
         let owner = parts[0]
@@ -348,7 +434,23 @@ public final class PluginManager: Sendable {
               repo.range(of: validSegment, options: .regularExpression) != nil else {
             throw PluginManagerError.invalidGitHubURL(raw)
         }
-        return "https://github.com/\(owner)/\(repo).git"
+        if parts.count == 2 {
+            return ParsedGitHubPluginURL(owner: owner, repo: repo, branch: nil, subdirectory: nil)
+        }
+        if parts.count >= 5, parts[2] == "tree" {
+            let branch = parts[3]
+            let subParts = Array(parts.dropFirst(4))
+            guard branch.range(of: validSegment, options: .regularExpression) != nil,
+                  subParts.allSatisfy({ $0 != ".." && $0.range(of: validSegment, options: .regularExpression) != nil }) else {
+                throw PluginManagerError.invalidGitHubURL(raw)
+            }
+            return ParsedGitHubPluginURL(owner: owner, repo: repo, branch: branch, subdirectory: subParts.joined(separator: "/"))
+        }
+        throw PluginManagerError.invalidGitHubURL(raw)
+    }
+
+    public static func validateGitHubRepoURL(_ raw: String) throws -> String {
+        try parseGitHubPluginURL(raw).cloneURL
     }
 
     // MARK: - Private Helpers
@@ -480,37 +582,142 @@ public final class PluginManager: Sendable {
         return list
     }
 
-    private func discoverSkills(in pluginDir: URL, pluginID: String) -> [PluginSkillDescriptor] {
+    private func discoverSkillsRecursively(in pluginDir: URL, pluginID: String) -> [PluginSkillDescriptor] {
         let fm = FileManager.default
-        let skillsRoot = pluginDir.appending(path: "skills", directoryHint: .isDirectory)
-        guard let folders = try? fm.contentsOfDirectory(
-            at: skillsRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
+        var descriptors: [PluginSkillDescriptor] = []
+        var seenNames = Set<String>()
+        let skippedDirs: Set<String> = [".git", "node_modules", ".build", ".venv", "__pycache__", "dist", "target"]
+
+        func scan(_ currentDir: URL, depth: Int) {
+            guard depth <= 4, descriptors.count < 300 else { return }
+            let directSkill = currentDir.appending(path: "SKILL.md")
+            if fm.fileExists(atPath: directSkill.path),
+               let raw = try? String(contentsOf: directSkill, encoding: .utf8) {
+                let parsed = Self.parseFrontmatterMarkdown(raw)
+                let fallback = currentDir.lastPathComponent
+                let name = (parsed.name?.isEmpty == false ? parsed.name! : fallback)
+                let key = name.lowercased()
+                if seenNames.insert(key).inserted {
+                    descriptors.append(
+                        PluginSkillDescriptor(
+                            pluginID: pluginID,
+                            name: name,
+                            description: parsed.description ?? "Skill from \(pluginID)",
+                            filePath: directSkill.path
+                        )
+                    )
+                }
+            }
+            guard let entries = try? fm.contentsOfDirectory(
+                at: currentDir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            for entry in entries {
+                let name = entry.lastPathComponent
+                guard !skippedDirs.contains(name) else { continue }
+                let vals = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard vals?.isDirectory == true, vals?.isSymbolicLink != true else { continue }
+                scan(entry, depth: depth + 1)
+            }
         }
 
-        var descriptors: [PluginSkillDescriptor] = []
-        for folder in folders {
-            let skillFile = folder.appending(path: "SKILL.md")
-            guard fm.fileExists(atPath: skillFile.path),
-                  let raw = try? String(contentsOf: skillFile, encoding: .utf8) else {
-                continue
-            }
-            let parsed = Self.parseFrontmatterMarkdown(raw)
-            let name = parsed.name ?? folder.lastPathComponent
-            let desc = parsed.description ?? "Skill from \(pluginID)"
-            descriptors.append(
-                PluginSkillDescriptor(
-                    pluginID: pluginID,
-                    name: name,
-                    description: desc,
-                    filePath: skillFile.path
-                )
-            )
+        scan(pluginDir, depth: 0)
+        return descriptors.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private static func stableManifestData(_ manifest: PluginManifest) throws -> Data {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try enc.encode(manifest)
+    }
+
+    private static func synthesizeManifestFromClaudePlugin(
+        data: Data,
+        directoryURL: URL,
+        sourceLabel: String
+    ) throws -> PluginManifest {
+        struct ClaudeAuthor: Decodable { let name: String? }
+        struct ClaudePluginJSON: Decodable {
+            let name: String?
+            let version: String?
+            let description: String?
+            let author: ClaudeAuthor?
+            let license: String?
+            let homepage: String?
         }
-        return descriptors.sorted { $0.name < $1.name }
+        let decoded = try JSONDecoder().decode(ClaudePluginJSON.self, from: data)
+        let rawName = decoded.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = (rawName?.isEmpty == false ? rawName! : directoryURL.lastPathComponent)
+        let id = normalizedPluginID(from: displayName, sourceLabel: sourceLabel)
+        let fm = FileManager.default
+        let hasMCP = fm.fileExists(atPath: directoryURL.appending(path: ".mcp.json").path)
+        return PluginManifest(
+            schemaVersion: 1,
+            id: id,
+            name: displayName,
+            version: decoded.version ?? "1.0.0",
+            description: decoded.description ?? "Imported Claude Code plugin from \(sourceLabel)",
+            author: decoded.author?.name ?? extractGitHubOwner(from: sourceLabel) ?? "Community",
+            license: decoded.license ?? "See repository LICENSE",
+            homepage: decoded.homepage ?? (sourceLabel.hasPrefix("https://") ? sourceLabel : nil),
+            capabilities: PluginCapabilities(
+                skills: ["skills/*/SKILL.md"],
+                mcpServers: hasMCP ? ".mcp.json" : nil,
+                commands: ["commands/*.md"]
+            ),
+            permissions: PluginPermissions(filesystem: .readOnly, network: hasMCP, shell: false)
+        )
+    }
+
+    private static func normalizedPluginID(from folderName: String, sourceLabel: String) -> String {
+        let base: String
+        if let url = URL(string: sourceLabel), url.host?.lowercased() == "github.com" {
+            let parts = url.pathComponents.filter { $0 != "/" }
+            if parts.count >= 5 && parts[2] == "tree", let last = parts.last {
+                base = "\(parts[1])-\(last)"
+            } else if parts.count >= 2 {
+                base = "\(parts[0])-\(parts[1])"
+            } else {
+                base = folderName
+            }
+        } else {
+            base = folderName
+        }
+        let lowered = base.lowercased().replacingOccurrences(of: ".git", with: "")
+        var chars = ""
+        var prevHyphen = false
+        for ch in lowered {
+            if ch.isASCII && (ch.isLetter || ch.isNumber) {
+                chars.append(ch)
+                prevHyphen = false
+            } else if !prevHyphen && !chars.isEmpty {
+                chars.append("-")
+                prevHyphen = true
+            }
+        }
+        while chars.hasSuffix("-") { chars.removeLast() }
+        if chars.count < 3 { chars += "-pack" }
+        return String(chars.prefix(64))
+    }
+
+    private static func humanizePluginName(from sourceLabel: String, fallbackFolder: String) -> String {
+        if let url = URL(string: sourceLabel), url.host?.lowercased() == "github.com" {
+            let parts = url.pathComponents.filter { $0 != "/" }
+            if parts.count >= 5 && parts[2] == "tree", let last = parts.last {
+                return "\(parts[1]) · \(last)"
+            }
+            if parts.count >= 2 {
+                return "\(parts[0])/\(parts[1].replacingOccurrences(of: ".git", with: ""))"
+            }
+        }
+        return fallbackFolder
+    }
+
+    private static func extractGitHubOwner(from sourceLabel: String) -> String? {
+        guard let url = URL(string: sourceLabel), url.host?.lowercased() == "github.com" else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        return parts.first
     }
 
     private func discoverCommands(in pluginDir: URL, pluginID: String) -> [PluginSlashCommand] {

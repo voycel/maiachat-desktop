@@ -57,6 +57,7 @@ struct PluginsSettingsTab: View {
 
                 installControlsCard
                 installedPluginsCard
+                communityReposCard
                 starterCatalogCard
             }
             .padding(Theme.space4)
@@ -124,7 +125,7 @@ struct PluginsSettingsTab: View {
             }
 
             HStack(spacing: Theme.space2) {
-                TextField("https://github.com/owner/plugin-repo", text: $githubURL)
+                TextField("https://github.com/owner/repo (supports plugin.json, .claude-plugin, Hermes & SKILL.md repos)", text: $githubURL)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12, design: .monospaced))
                     .disabled(busy)
@@ -142,7 +143,7 @@ struct PluginsSettingsTab: View {
                 .disabled(busy)
             }
 
-            Text("Plugins are inspected read-only first. You review declared permissions, MCP commands, and hooks before anything is enabled.")
+            Text("Supports MaiaChat plugin.json, Claude Code .claude-plugin packages, Hermes Agent, and SKILL.md repositories (including /tree/<branch>/<subdir>). Read-only trust preview runs before anything is enabled.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.textMuted)
         }
@@ -262,6 +263,72 @@ struct PluginsSettingsTab: View {
             }
         }
         .padding(.vertical, 8)
+    }
+
+    private var communityReposCard: some View {
+        VStack(alignment: .leading, spacing: Theme.space3) {
+            HStack {
+                Text("Popular Open-Source Repositories (Claude Code, Hermes & Agent Skills)")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                Text("1-click read-only preview")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.textMuted)
+            }
+
+            VStack(spacing: 0) {
+                ForEach(StarterPluginsCatalog.communityRepositories) { repo in
+                    HStack(alignment: .center, spacing: Theme.space3) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(repo.name)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(Theme.textPrimary)
+                                StudioTag(text: repo.ecosystem, monospaced: true)
+                                StudioTag(text: repo.license, monospaced: true)
+                            }
+                            Text(repo.summary)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.textSecondary)
+                            Text(repo.repoURL)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(Theme.textMuted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer()
+                        HStack(spacing: 6) {
+                            Button {
+                                if let url = URL(string: repo.repoURL) {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            } label: {
+                                Image(systemName: "arrow.up.right.square")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Open \(repo.repoURL) on GitHub")
+
+                            Button(busy && githubURL == repo.repoURL ? "Inspecting…" : "Preview & Import") {
+                                githubURL = repo.repoURL
+                                previewGitHubInstall()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(busy)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                    if repo.id != StarterPluginsCatalog.communityRepositories.last?.id {
+                        Divider().overlay(Theme.hairline)
+                    }
+                }
+            }
+        }
+        .padding(Theme.space3)
+        .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.cardRadius))
+        .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(Theme.hairline))
     }
 
     private var starterCatalogCard: some View {

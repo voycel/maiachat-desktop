@@ -132,11 +132,19 @@ struct ModelSelector: View {
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
+                    Button {
+                        store.downloaderModality = video ? .video : .image
+                        store.showModelDownloader = true
+                    } label: {
+                        Label("Download \(video ? "Video" : "Image") Models…", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(StudioPrimaryButtonStyle(controlSize: .regular))
+
                     if otherReadyCount > 0 {
                         Button(video ? "Switch to Images" : "Switch to Video") {
                             store.tab = video ? .images : .video
                         }
-                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .regular))
+                        .buttonStyle(.bordered)
                     }
                     Button("Manage engines and folders") { store.showEngines = true }
                 }

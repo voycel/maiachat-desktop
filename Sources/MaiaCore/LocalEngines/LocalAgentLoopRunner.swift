@@ -2,8 +2,9 @@ import Darwin
 import Foundation
 import os
 
-/// Execution mode for the built-in local coding agent.
+/// Execution mode for the built-in local chat & coding agent.
 public enum CodingAgentMode: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case chat = "Chat"
     case ask = "Ask"
     case plan = "Plan"
     case agent = "Agent"
@@ -1072,7 +1073,7 @@ public actor LocalAgentLoopRunner {
         ]
 
         switch mode {
-        case .ask:
+        case .chat, .ask:
             return []
         case .plan:
             return readOnly
@@ -1081,13 +1082,22 @@ public actor LocalAgentLoopRunner {
         }
     }
 
-    /// Returns built-in tools plus optional progressive-disclosure plugin skill reader and trusted MCP tools.
+    /// Returns built-in tools plus optional progressive-disclosure plugin skill reader, trusted MCP tools,
+    /// and (when explicitly enabled in Chat mode) computer-control & media generation tools.
     public static func tools(
         for mode: CodingAgentMode,
-        pluginCapabilities: PluginCapabilitySummary?
+        pluginCapabilities: PluginCapabilitySummary?,
+        computerUseEnabled: Bool = false
     ) -> [LocalToolDefinition] {
         var result = tools(for: mode)
-        guard mode != .ask, let caps = pluginCapabilities else {
+        if mode == .chat && computerUseEnabled {
+            let computerNames: Set<String> = [
+                "computer_list_apps", "computer_focus_app", "computer_mouse", "computer_keyboard",
+                "noca_computer_action", "noca_browser_action",
+            ]
+            result.append(contentsOf: tools(for: .agent).filter { computerNames.contains($0.name) })
+        }
+        guard mode != .ask && mode != .chat, let caps = pluginCapabilities else {
             return result
         }
         if !caps.skills.isEmpty {
@@ -1299,7 +1309,11 @@ public actor LocalAgentLoopRunner {
         var conversation = history
         conversation.append(LocalChatMessage(role: .user, content: prompt))
 
-        let availableTools = Self.tools(for: configuration.mode, pluginCapabilities: configuration.pluginCapabilities)
+        let availableTools = Self.tools(
+            for: configuration.mode,
+            pluginCapabilities: configuration.pluginCapabilities,
+            computerUseEnabled: configuration.computerUseEnabled
+        )
         let systemPrompt = Self.buildSystemPrompt(configuration: configuration, prompt: prompt)
         var activeEndpoint = (configuration.mode == .plan && configuration.routing.useCloudForPlanning)
             ? (configuration.routing.escalationCloud ?? configuration.routing.primaryLocal)
@@ -3579,7 +3593,7 @@ public actor LocalAgentLoopRunner {
         let wantsComputerUse = configuration.computerUseEnabled || shouldInjectComputerUseProtocol(for: prompt)
         let mediaBlock = configuration.mediaStudioCapabilities?.systemPromptBlock(
             forCLITransport: configuration.routing.primaryLocal.isCLITransport,
-            isAskMode: configuration.mode == .ask
+            isAskMode: configuration.mode == .ask || configuration.mode == .chat
         )
         let pluginBlock = configuration.pluginCapabilities?.systemPromptBlock()
         if let custom = configuration.systemPrompt, !custom.isEmpty {
@@ -3587,12 +3601,20 @@ public actor LocalAgentLoopRunner {
             if let mediaBlock, !mediaBlock.isEmpty { out += "\n\n" + mediaBlock }
             if let pluginBlock, !pluginBlock.isEmpty { out += "\n\n" + pluginBlock }
             if wants3D { out += "\n\n" + sculta3DVerificationProtocol }
-            if wantsComputerUse && configuration.mode == .agent { out += "\n\n" + computerUseProtocol }
+            if wantsComputerUse && (configuration.mode == .agent || (configuration.mode == .chat && configuration.computerUseEnabled)) {
+                out += "\n\n" + computerUseProtocol
+            }
             return out
         }
         let workspace = configuration.workspaceURL.path
         var base: String
         switch configuration.mode {
+        case .chat:
+            if configuration.computerUseEnabled {
+                base = "You are MaiaChat in direct Chat mode with Computer Use enabled (scope: \(configuration.computerControlScope.displayName)). Answer naturally and use computer_* / noca_* tools safely whenever the user asks you to control apps or the browser."
+            } else {
+                base = "You are MaiaChat in direct Chat mode. Answer clearly, concisely, and conversationally without assuming coding or repository edits unless asked."
+            }
         case .ask:
             base = "You are MaiaChat running directly on Apple Silicon. Workspace: \(workspace). Answer clearly and concisely."
         case .plan:
@@ -3609,10 +3631,10 @@ public actor LocalAgentLoopRunner {
         if let pluginBlock, !pluginBlock.isEmpty {
             base += "\n\n" + pluginBlock
         }
-        if wants3D && configuration.mode != .ask {
+        if wants3D && configuration.mode != .ask && configuration.mode != .chat {
             base += "\n\n" + sculta3DVerificationProtocol
         }
-        if wantsComputerUse && configuration.mode == .agent {
+        if wantsComputerUse && (configuration.mode == .agent || (configuration.mode == .chat && configuration.computerUseEnabled)) {
             base += "\n\n" + computerUseProtocol
         }
         return base

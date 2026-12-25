@@ -111,10 +111,14 @@ public struct KeychainStore: Sendable {
 
     public func save(_ session: NativeSession) throws {
         let data = try JSONEncoder().encode(session)
-        SecItemDelete(baseQuery as CFDictionary)
+        let delStatus = SecItemDelete(baseQuery as CFDictionary)
         var item = baseQuery
         item[kSecValueData as String] = data
-        let status = SecItemAdd(item as CFDictionary, nil)
+        var status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            status = SecItemUpdate(baseQuery as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
+        _ = delStatus
         guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 

@@ -23,6 +23,9 @@ struct MainWindow: View {
                     detail
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Theme.windowBackground)
+                        .overlay(alignment: .bottom) {
+                            ColabIdleWarningBanner()
+                        }
                 }
                 .sheet(item: $app.reviewing) { ApprovalReviewSheet(approval: $0) }
                 .sheet(isPresented: $archon.presentingSettings) {
@@ -95,7 +98,7 @@ struct MainWindow: View {
         .onChange(of: app.signedIn) { _, isSignedIn in
             if !isSignedIn && app.localMode {
                 switch selection {
-                case .archon, .plugins, .localEngines, .codeStudio, .mediaStudio, .computerUse, .session, .project, .cloudProject:
+                case .archon, .plugins, .localEngines, .googleColab, .codeStudio, .mediaStudio, .computerUse, .session, .project, .cloudProject:
                     break
                 default:
                     selection = .localEngines
@@ -113,6 +116,11 @@ struct MainWindow: View {
                 .navigationTitle("Plugins")
         case .localEngines:
             LocalEngineHubView()
+        case .googleColab:
+            GoogleColabStudioView(
+                onOpenCodeStudio: { selection = .codeStudio },
+                onOpenMediaStudio: { selection = .mediaStudio }
+            )
         case .mediaStudio:
             MediaStudioView(store: app.mediaStore)
         case .computerUse:

@@ -224,14 +224,19 @@ public final class RemoteGPUClient: Sendable, CustomStringConvertible, CustomDeb
 }
 
 extension RemoteGPUModel {
-    public func mediaModels(on config: RemoteGPUConfiguration) -> [MediaModelDescriptor] {
+    public func mediaModels(
+        on config: RemoteGPUConfiguration,
+        labelPrefix: String = "Remote GPU · ",
+        detail: String = "Only your prompt and output settings go to the GPU server."
+    ) -> [MediaModelDescriptor] {
         [MediaModelDescriptor.Modality.image, .video].compactMap { modality in
             guard ready, capabilities.contains(modality == .image ? .images : .videos) else { return nil }
             let digest = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
             let url = URL(string: "maia-remote://\(config.credentialID)/\(modality.rawValue)/\(digest)")!
-            return MediaModelDescriptor(url: url, name: "Remote GPU · " + id, modality: modality, family: .unknown,
-                format: "Remote", requiredComponents: [], estimatedBytes: 0, compatibleEngines: [.remote],
-                status: .ready, detail: "Only your prompt and output settings go to the GPU server.",
+            return MediaModelDescriptor(url: url, name: labelPrefix + id, modality: modality, family: .unknown,
+                format: labelPrefix.contains("Colab") ? "Colab GPU" : "Remote",
+                requiredComponents: [], estimatedBytes: 0, compatibleEngines: [.remote],
+                status: .ready, detail: detail,
                 mfluxBase: nil, remoteID: id)
         }
     }

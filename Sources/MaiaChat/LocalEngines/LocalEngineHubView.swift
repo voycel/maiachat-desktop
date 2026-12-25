@@ -92,6 +92,7 @@ struct LocalEngineHubView: View {
             ScrollView([.horizontal, .vertical]) {
                 VStack(alignment: .leading, spacing: Theme.space6) {
                     hardwareHeroStrip
+                    GoogleColabHubEntry(onOpenColabStudio: { app.pendingSelection = .googleColab })
                     RemoteGPUEntry(store: app.mediaStore.remote)
                     engineDeckSection
                     modelLibrarySection

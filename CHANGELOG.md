@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Google Colab GPU Integration (`Sources/MaiaCore/Colab/`, `Sources/MaiaChat/Colab/`):**
+  - First-class **Colab** source tab in the Model Route Picker (`StudioRouteCategory.googleColab`), dedicated **Google Colab Studio** workspace, Settings tab, and Local Engines summary card.
+  - Wraps Google's official Apache-2.0 `google-colab-cli` with verified paid Compute Unit gating (`currentBalance > 0`), live CU/hr telemetry, automatic GPU fallback (RTX PRO 6000 G4 96 GB / H100 / A100 / L4 / T4), Ed25519 SSH key generation, and a loopback-only (`127.0.0.1`) multiplexed SSH tunnel.
+  - Ships a self-contained authenticated Python worker (`ColabWorkerScript`) serving `/v1/chat/completions`, `/v1/images/generations`, `/v1/videos/*`, `/v1/colab/models/*`, `/v1/colab/drive/sync`, and `/v1/colab/exec` with `hf_transfer` acceleration and optional Google Drive weight persistence.
+  - Multi-layer idle Compute Unit protection (`ColabIdleWatchdog` + `ColabIdleWarningBanner`): deterministic activity tracking (including Archon v2 supervision heartbeats), optional Local Small-Model Idle Advisor, global 5-minute countdown banner, and automatic `colab stop` on idle expiry or app quit.
+- **Media Model Catalog & Downloader (`MediaModelCatalog`, `MediaModelDownloaderSheet`):** Added curated model catalog discovery and an in-app model downloader for local Media Studio workflows.
+- **Sidebar, Plugins & Sign-In Improvements (`SidebarView`, `PluginManager`, `StarterPluginsCatalog`, `SignInView`):** Added expandable project-grouped session tree, session rename/archive/split/copy transcript actions, starter plugins catalog, and improved Sign-In / API error diagnostics.
+
 ### Changed
 - **Archon v2 — Clean-Room Neuro-Symbolic Policy Kernel (`Sources/MaiaCore/Archon/`, `Sources/MaiaChat/Archon/`):** Replaced the legacy polling/prose-lesson orchestrator completely with an original, event-driven 3-tier architecture:
   - **Tier 0 Symbolic Policy Engine (`<5ms`, 0 tokens):** Deterministic `ArchonSafetyGuard`, compiled user policies synced to portable `~/.maiachat/policies.json` (`shared-spec/archon-policy-schema.json`), Per-Capability Trust Matrix (7 orthogonal capabilities with permanently hard-locked destructive/secret/GUI tier), deterministic transient-error retry budgets, and 1-click **"Approve & Compile Auto-Rule"** cards.

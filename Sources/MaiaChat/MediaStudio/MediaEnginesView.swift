@@ -13,6 +13,13 @@ struct MediaEnginesView: View {
                 HStack {
                     title("Generation engines")
                     DriveModelButton(store: store)
+                    Button {
+                        store.downloaderModality = .image
+                        store.showModelDownloader = true
+                    } label: {
+                        Label("Download from Hugging Face…", systemImage: "square.and.arrow.down")
+                    }
+                    .controlSize(.regular)
                     Spacer()
                     Button(store.checking ? "Checking…" : "Check for updates") { store.checkUpdates() }
                         .disabled(store.checking)

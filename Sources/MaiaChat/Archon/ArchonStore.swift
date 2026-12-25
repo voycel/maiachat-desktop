@@ -630,6 +630,16 @@ private struct LiveArchonHostBridge: ArchonHostBridge {
                     appendTarget(.localEngine(engineID: live.id, modelID: model))
                 }
             }
+            // Fall back to a connected Google Colab GPU chat runtime if available.
+            if app.colabStore.isConnected {
+                let modelID = app.colabStore.chatModels.first(where: \.ready)?.id
+                    ?? app.colabStore.chatModels.first?.id
+                    ?? app.colabStore.config.chatModelRepoID
+                if !modelID.isEmpty {
+                    let display = modelID.split(separator: "/").last.map(String.init) ?? modelID
+                    appendTarget(.googleColab(modelID: modelID, displayName: display))
+                }
+            }
             if let primary = app.studioStore.primaryRoute {
                 appendTarget(primary)
             }
@@ -638,6 +648,11 @@ private struct LiveArchonHostBridge: ArchonHostBridge {
 
         for pair in orderedTargets {
             if let ep = try? await app.studioStore.resolveEndpoint(for: pair.1, app: app) {
+                if case .googleColab = pair.1 {
+                    await MainActor.run {
+                        app.colabStore.recordActivity("Archon Tier-1 triage via \(pair.0.label)")
+                    }
+                }
                 return (pair.0, ep)
             }
         }
@@ -667,10 +682,21 @@ private struct LiveArchonHostBridge: ArchonHostBridge {
             if let primary { appendRef(primary) }
             for fb in fallbacks { appendRef(fb) }
 
+            let liveColabTarget: StudioRouteTarget? = {
+                guard app.colabStore.isConnected else { return nil }
+                let modelID = app.colabStore.chatModels.first(where: \.ready)?.id
+                    ?? app.colabStore.chatModels.first?.id
+                    ?? app.colabStore.config.chatModelRepoID
+                guard !modelID.isEmpty else { return nil }
+                let display = modelID.split(separator: "/").last.map(String.init) ?? modelID
+                return .googleColab(modelID: modelID, displayName: display)
+            }()
+
             if list.isEmpty {
                 let defaults: [StudioRouteTarget?] = [
                     app.studioStore.orchestratorRoute,
                     app.studioStore.primaryRoute,
+                    liveColabTarget,
                     app.engineStore.liveEngines.first.map {
                         .localEngine(engineID: $0.id, modelID: app.engineStore.defaultModelID(for: $0))
                     },
@@ -682,6 +708,12 @@ private struct LiveArchonHostBridge: ArchonHostBridge {
                         list.append((ref, target))
                     }
                 }
+            } else if let liveColabTarget {
+                let c = liveColabTarget.persistedComponents
+                let ref = ArchonRouteRef(endpointID: c.endpointID, provider: c.provider, modelID: c.modelID, label: c.label)
+                if seen.insert(ref.id).inserted {
+                    list.append((ref, liveColabTarget))
+                }
             }
             return list
         }
@@ -689,6 +721,11 @@ private struct LiveArchonHostBridge: ArchonHostBridge {
         var resolved: [(ArchonRouteRef, LocalEndpointConfig)] = []
         for pair in orderedTargets {
             if let ep = try? await app.studioStore.resolveEndpoint(for: pair.1, app: app) {
+                if case .googleColab = pair.1 {
+                    await MainActor.run {
+                        app.colabStore.recordActivity("Archon Tier-2 steering via \(pair.0.label)")
+                    }
+                }
                 resolved.append((pair.0, ep))
             }
         }

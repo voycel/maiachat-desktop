@@ -88,7 +88,7 @@ final class NOCAStore {
         switch target {
         case .claudeCLISubscription, .codexCLISubscription, .geminiAPICLI:
             return false
-        case .localEngine, .standaloneOpenRouter, .maiaCloudSubscription, .maiaCloudProvider:
+        case .localEngine, .googleColab, .standaloneOpenRouter, .maiaCloudSubscription, .maiaCloudProvider:
             return true
         }
     }

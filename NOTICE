@@ -75,6 +75,9 @@ MaiaChat Desktop can optionally install and communicate out-of-process with
 third-party local tools into `~/.maiachat/tools/` when explicitly requested by
 the user. None of these tools are bundled or linked into MaiaChat Desktop:
 
+- Google Colab CLI (https://github.com/googlecolab/google-colab-cli) — Apache License 2.0
+  Optional external CLI for paid Google Colab runtime management and loopback
+  (`127.0.0.1`) SSH tunneling; never bundled or linked into MaiaChat.
 - NVIDIA NOCA (https://github.com/NVIDIA/NOCA) — Apache License 2.0
   Communicated with over local loopback HTTPS (`127.0.0.1`).
 - Steelman-Labs Dexter (https://github.com/Steelman-Labs/dexter)

@@ -30,6 +30,25 @@ struct MediaStudioView: View {
                     }
                     .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 420).fixedSize(horizontal: false, vertical: true)
                     Spacer()
+                    if store.isDownloadingModel, let repo = store.activeDownloadRepoID {
+                        Button {
+                            store.showModelDownloader = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("Downloading \(repo.split(separator: "/").last.map(String.init) ?? repo)…")
+                                    .lineLimit(1)
+                            }
+                        }
+                        .help("Model is downloading in the background — click to view progress or cancel")
+                    } else {
+                        Button {
+                            store.downloaderModality = store.tab == .video ? .video : .image
+                            store.showModelDownloader = true
+                        } label: {
+                            Label("Download Models…", systemImage: "square.and.arrow.down")
+                        }
+                    }
                     Button { store.showEngines = true } label: { Label("Media Engines", systemImage: "slider.horizontal.3") }
                 }
                 if store.scanning {
@@ -55,6 +74,10 @@ struct MediaStudioView: View {
         .background(Theme.windowBackground)
         .navigationTitle("Media Studio")
         .onAppear { queue.reload(); store.scan() }
+        .sheet(isPresented: $store.showModelDownloader) {
+            MediaModelDownloaderSheet(initialModality: store.downloaderModality, store: store)
+                .environment(app)
+        }
         .alert("Media Studio", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("OK") { store.error = nil }
         } message: { Text(app.redactedDiagnostic(store.error ?? "")) }

@@ -14,7 +14,8 @@ struct SettingsView: View {
         (.appearance, "Appearance", "paintbrush"),
         (.plugins, "Plugins", "puzzlepiece.extension"),
         (.apiKeys, "API Keys", "key.fill"),
-        (.localAPI, "Local API Server", "network"),
+        (.googleColab, "Colab", "cloud.bolt"),
+        (.localAPI, "Local API", "network"),
         (.remoteGPU, "Remote GPU", "server.rack"),
         (.subscriptions, "Subscriptions", "cable.connector"),
         (.bridge, "This Mac", "desktopcomputer"),
@@ -37,6 +38,8 @@ struct SettingsView: View {
                     PluginsSettingsTab()
                 case .apiKeys:
                     APIKeysSettingsTab()
+                case .googleColab:
+                    GoogleColabStudioView()
                 case .localAPI:
                     if let server = app.localAPI {
                         LocalAPISettingsTab(server: server)
@@ -57,7 +60,7 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(palette.windowBackground)
-        .frame(width: 920, height: 660)
+        .frame(width: 960, height: 660)
         .sheet(isPresented: $app.presentingSettingsSignIn) {
             SignInView(isSheet: true)
                 .environment(app)
@@ -74,38 +77,39 @@ struct SettingsView: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: Theme.space1) {
-            ForEach(Self.tabs, id: \.tab) { item in
-                let selected = app.selectedSettingsTab == item.tab
-                Button {
-                    app.selectedSettingsTab = item.tab
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 12, weight: .medium))
-                        Text(item.label)
-                            .font(.system(size: 12.5, weight: selected ? .medium : .regular))
-                            .lineLimit(1)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Theme.space1) {
+                ForEach(Self.tabs, id: \.tab) { item in
+                    let selected = app.selectedSettingsTab == item.tab
+                    Button {
+                        app.selectedSettingsTab = item.tab
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 12, weight: .medium))
+                            Text(item.label)
+                                .font(.system(size: 12.5, weight: selected ? .medium : .regular))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(selected ? Theme.textPrimary : Theme.textSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 7)
+                        .background(
+                            selected ? Theme.accentSubtle : Color.clear,
+                            in: RoundedRectangle(cornerRadius: Theme.chipRadius)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.chipRadius)
+                                .strokeBorder(selected ? Theme.accent.opacity(0.45) : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(.rect)
                     }
-                    .foregroundStyle(selected ? Theme.textPrimary : Theme.textSecondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 7)
-                    .background(
-                        selected ? Theme.accentSubtle : Color.clear,
-                        in: RoundedRectangle(cornerRadius: Theme.chipRadius)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.chipRadius)
-                            .strokeBorder(selected ? Theme.accent.opacity(0.45) : Color.clear, lineWidth: 1)
-                    )
-                    .contentShape(.rect)
+                    .buttonStyle(.plain).fixedSize()
                 }
-                .buttonStyle(.plain).fixedSize()
             }
-            Spacer(minLength: 0)
+            .padding(.horizontal, Theme.space4)
+            .padding(.vertical, 10)
         }
-        .padding(.horizontal, Theme.space4)
-        .padding(.vertical, 10)
         .background(Theme.cardBackground)
     }
 
