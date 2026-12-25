@@ -238,12 +238,12 @@ struct NOCATests {
             argumentsJSON: #"{"action":"click","state_id":"s1","target_app":"Safari"}"#,
             isMutating: true
         )
-        let v1 = ArchonSafetyGuard.evaluate(
+        let (c1, v1) = ArchonSafetyGuard.inspect(
             approval: computerApproval,
-            authority: .fullWorkspace,
             workspacePath: "/tmp/project"
         )
         #expect(v1.isBlocked)
+        #expect(c1 == .destructiveOrExternal)
 
         let browserApproval = WatchedPendingApproval(
             toolCallID: "tc_2",
@@ -252,12 +252,12 @@ struct NOCATests {
             argumentsJSON: #"{"action":"navigate","session_id":"1","url":"https://example.com"}"#,
             isMutating: true
         )
-        let v2 = ArchonSafetyGuard.evaluate(
+        let (c2, v2) = ArchonSafetyGuard.inspect(
             approval: browserApproval,
-            authority: .fullWorkspace,
             workspacePath: "/tmp/project"
         )
         #expect(v2.isBlocked)
+        #expect(c2 == .destructiveOrExternal)
     }
 
     @Test func agentLoopExposesAndGatesNOCAToolsProperly() {

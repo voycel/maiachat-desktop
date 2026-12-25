@@ -4,6 +4,16 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Archon v2 — Clean-Room Neuro-Symbolic Policy Kernel (`Sources/MaiaCore/Archon/`, `Sources/MaiaChat/Archon/`):** Replaced the legacy polling/prose-lesson orchestrator completely with an original, event-driven 3-tier architecture:
+  - **Tier 0 Symbolic Policy Engine (`<5ms`, 0 tokens):** Deterministic `ArchonSafetyGuard`, compiled user policies synced to portable `~/.maiachat/policies.json` (`shared-spec/archon-policy-schema.json`), Per-Capability Trust Matrix (7 orthogonal capabilities with permanently hard-locked destructive/secret/GUI tier), deterministic transient-error retry budgets, and 1-click **"Approve & Compile Auto-Rule"** cards.
+  - **Mechanical Verification Gate (`MechanicalVerificationGate`):** Inspects real `git status`/`git diff` and executes vetted workspace build/test checks to catch false completion claims deterministically at 0 LLM tokens.
+  - **Tier 1 Fast Local Triage & Tier 2 Deep Steering (`DecisionPacketBuilder`, `ArchonSupervisionKernel`):** Stateless per-incident JSON-schema packets (zero endless chat thread, zero context rot) supporting Local Engines, Subscription CLIs, Cloud APIs, MaiaChat Cloud Credits, and Colab routes with ordered failover and rate-limit cooldowns.
+  - **Immutable Audit Ledger (`ArchonPersistenceStore`):** Appends every decision receipt to `0600` `archon-decisions.jsonl` and displays live Tier-0 ratio, tokens saved, and verification receipts in the upgraded Studio Graphite Command Center.
+- **Notices & Licensing (`NOTICE`, `README.md`):** Removed the Cloudroom notice after completing the clean-room Archon v2 replacement with zero remaining third-party orchestrator code.
+
 ## [2.2.3] - 2026-12-24 (Build 15)
 
 ### Added

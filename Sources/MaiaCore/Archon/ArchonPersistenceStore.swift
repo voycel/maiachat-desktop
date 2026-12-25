@@ -1,60 +1,42 @@
 import Foundation
 
-/// Complete persisted bundle for Archon stored atomically under
-/// `~/Library/Application Support/MaiaChat/archon/archon-store.json` (or an isolated test directory).
-public struct ArchonStoreSnapshot: Codable, Sendable {
-    public var version: Int = 1
-    public var config: ArchonConfig
-    public var runtime: ArchonRuntimeState
-    public var learned: ArchonLearnedState
-    public var logs: [ArchonLogEntry]
-    public var messages: [ArchonChatMessage]
-    public var proposals: [ArchonProposal]
-    public var scans: [ArchonScanCard]
-    public var upskill: ArchonUpskillState
-
-    public init(
-        config: ArchonConfig = ArchonConfig(),
-        runtime: ArchonRuntimeState = ArchonRuntimeState(),
-        learned: ArchonLearnedState = ArchonLearnedState(),
-        logs: [ArchonLogEntry] = [],
-        messages: [ArchonChatMessage] = [],
-        proposals: [ArchonProposal] = [],
-        scans: [ArchonScanCard] = [],
-        upskill: ArchonUpskillState = ArchonUpskillState()
-    ) {
-        self.config = config
-        self.runtime = runtime
-        self.learned = learned
-        self.logs = logs
-        self.messages = messages
-        self.proposals = proposals
-        self.scans = scans
-        self.upskill = upskill
-    }
-}
-
-/// Atomic disk persistence & external CLI transcript reader (read-only) for Archon.
+/// Atomic disk persistence, append-only JSONL decision ledger, and portable `~/.maiachat/policies.json` exporter
+/// for MaiaChat's Archon v2 Neuro-Symbolic Policy Kernel.
 public actor ArchonPersistenceStore {
-    public static let maxStoredLogs = 500
-    public static let maxStoredMessages = 300
-    public static let maxStoredProposals = 100
-    public static let maxStoredScans = 12
-
     public let fileURL: URL
+    public let ledgerURL: URL
+    public let portablePoliciesURL: URL
+
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
-    public static var defaultFileURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    public static var defaultDirectoryURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support", directoryHint: .isDirectory)
-        return appSupport
-            .appending(path: "MaiaChat/archon", directoryHint: .isDirectory)
-            .appending(path: "archon-store.json")
+        return base.appending(path: "MaiaChat/archon", directoryHint: .isDirectory)
     }
 
-    public init(fileURL: URL = ArchonPersistenceStore.defaultFileURL) {
+    public static var defaultFileURL: URL {
+        defaultDirectoryURL.appending(path: "archon-kernel-v2.json")
+    }
+
+    public static var defaultPortablePoliciesURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: ".maiachat", directoryHint: .isDirectory)
+            .appending(path: "policies.json")
+    }
+
+    public init(
+        fileURL: URL = ArchonPersistenceStore.defaultFileURL,
+        portablePoliciesURL: URL? = nil
+    ) {
         self.fileURL = fileURL
+        self.ledgerURL = fileURL.deletingLastPathComponent().appending(path: "archon-decisions.jsonl")
+        self.portablePoliciesURL = portablePoliciesURL
+            ?? (fileURL == Self.defaultFileURL
+                ? Self.defaultPortablePoliciesURL
+                : fileURL.deletingLastPathComponent().appending(path: "policies.json"))
+
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         enc.dateEncodingStrategy = .iso8601
@@ -65,198 +47,113 @@ public actor ArchonPersistenceStore {
         self.decoder = dec
     }
 
-    public func load() -> ArchonStoreSnapshot {
-        guard let data = try? Data(contentsOf: fileURL),
-              let snapshot = try? decoder.decode(ArchonStoreSnapshot.self, from: data) else {
-            return ArchonStoreSnapshot()
+    public func load() -> ArchonKernelSnapshot {
+        if let data = try? Data(contentsOf: fileURL),
+           var snapshot = try? decoder.decode(ArchonKernelSnapshot.self, from: data) {
+            mergePortablePoliciesIfNewer(into: &snapshot)
+            return snapshot
         }
-        return snapshot
+
+        // Clean first-time start (or smooth route/accent migration from legacy v1 store if present).
+        var fresh = ArchonKernelSnapshot()
+        migrateLegacyVisualAndRoutePreferences(into: &fresh)
+        mergePortablePoliciesIfNewer(into: &fresh)
+        return fresh
     }
 
-    public func save(_ snapshot: ArchonStoreSnapshot) throws {
-        var trimmed = snapshot
-        if trimmed.logs.count > Self.maxStoredLogs {
-            trimmed.logs = Array(trimmed.logs.prefix(Self.maxStoredLogs))
-        }
-        if trimmed.messages.count > Self.maxStoredMessages {
-            trimmed.messages = Array(trimmed.messages.suffix(Self.maxStoredMessages))
-        }
-        if trimmed.proposals.count > Self.maxStoredProposals {
-            trimmed.proposals = Array(trimmed.proposals.prefix(Self.maxStoredProposals))
-        }
-        if trimmed.scans.count > Self.maxStoredScans {
-            trimmed.scans = Array(trimmed.scans.prefix(Self.maxStoredScans))
-        }
+    public func save(_ snapshot: ArchonKernelSnapshot) throws {
         let dir = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let data = try encoder.encode(trimmed)
+        let data = try encoder.encode(snapshot)
         try data.write(to: fileURL, options: .atomic)
+
+        // Keep `~/.maiachat/policies.json` synced so Windows/Linux Tauri builds & plugins share the exact same policy bundle.
+        let portableDir = portablePoliciesURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: portableDir, withIntermediateDirectories: true)
+        let bundle = PortablePolicyBundle(
+            updatedAt: Date(),
+            trustMatrix: snapshot.trustMatrix,
+            policies: snapshot.policies
+        )
+        let bundleData = try encoder.encode(bundle)
+        try bundleData.write(to: portablePoliciesURL, options: .atomic)
     }
 
-    /// Builds a compact digest of recent real user prompts across MaiaChat local sessions
-    /// (plus optional read-only excerpts from local Claude Code / Codex transcripts if present).
-    public static func buildHistoryScanDigest(
-        localSessions: [LocalSession],
-        includeExternalCLITranscripts: Bool = true,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
-    ) -> (digest: String, scannedSessions: Int, projectNames: [String]) {
-        struct ThreadRow {
-            let project: String
-            let title: String
-            let updatedAt: Date
-            let userMessages: [String]
+    /// Appends one immutable `IncidentDecision` line to `archon-decisions.jsonl` (0600 audit trail).
+    public func appendDecisionLedger(_ receipt: IncidentDecision) {
+        let dir = ledgerURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let compactEnc = JSONEncoder()
+        compactEnc.outputFormatting = [.sortedKeys]
+        compactEnc.dateEncodingStrategy = .iso8601
+        guard var line = try? compactEnc.encode(receipt) else { return }
+        line.append(0x0A)
+        if !FileManager.default.fileExists(atPath: ledgerURL.path) {
+            FileManager.default.createFile(
+                atPath: ledgerURL.path,
+                contents: line,
+                attributes: [.posixPermissions: 0o600]
+            )
+            return
         }
-
-        var rows: [ThreadRow] = []
-        for session in localSessions.sorted(by: { $0.updatedAt > $1.updatedAt }).prefix(40) {
-            let humanPrompts = session.messages.compactMap { msg -> String? in
-                guard msg.role == .user else { return nil }
-                if let author = msg.authorLabel, author.localizedCaseInsensitiveContains("archon") {
-                    return nil
-                }
-                let cleaned = ArchonPromptBuilder.oneLine(msg.content)
-                guard !ArchonPromptBuilder.isFillerMessage(cleaned) else { return nil }
-                return cleaned.count > 240 ? String(cleaned.prefix(239)) + "…" : cleaned
-            }
-            guard !humanPrompts.isEmpty else { continue }
-            let projectName = session.workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Workspace"
-            let kept: [String] = humanPrompts.count <= 7
-                ? humanPrompts
-                : [humanPrompts[0]] + Array(humanPrompts.suffix(6))
-            rows.append(ThreadRow(
-                project: projectName,
-                title: ArchonPromptBuilder.oneLine(session.title),
-                updatedAt: session.updatedAt,
-                userMessages: kept
-            ))
-        }
-
-        if includeExternalCLITranscripts {
-            let external = readExternalCLISteeringSamples(homeDirectory: homeDirectory, maxSessions: 12)
-            for ext in external {
-                rows.append(ThreadRow(
-                    project: ext.project,
-                    title: ext.title,
-                    updatedAt: ext.updatedAt,
-                    userMessages: ext.messages
-                ))
-            }
-        }
-
-        // Promote repeated prompts across threads so recurring workflows jump out immediately.
-        var freq: [String: (count: Int, sample: String)] = [:]
-        for row in rows {
-            for msg in row.userMessages {
-                let key = msg.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
-                guard key.count >= 12 else { continue }
-                if let existing = freq[key] {
-                    freq[key] = (existing.count + 1, existing.sample)
-                } else {
-                    freq[key] = (1, msg)
-                }
-            }
-        }
-        let repeated = freq.values.filter { $0.count >= 2 }.sorted { $0.count > $1.count }.prefix(12)
-        var sections: [String] = []
-        if !repeated.isEmpty {
-            let lines = repeated.map { "- (×\($0.count)) \($0.sample)" }.joined(separator: "\n")
-            sections.append("Repeated user prompts:\n\(lines)")
-        }
-
-        var charBudget = 10_000
-        var projects: Set<String> = []
-        var includedCount = 0
-        for row in rows.sorted(by: { $0.updatedAt > $1.updatedAt }) {
-            let numbered = row.userMessages.enumerated().map { "  \($0.offset + 1). \($0.element)" }.joined(separator: "\n")
-            let block = "[\(row.project)] \"\(row.title)\"\n\(numbered)"
-            if block.count > charBudget && includedCount >= 3 { break }
-            sections.append(block)
-            projects.insert(row.project)
-            charBudget -= block.count
-            includedCount += 1
-        }
-
-        return (sections.joined(separator: "\n\n"), includedCount, projects.sorted())
+        guard let handle = try? FileHandle(forWritingTo: ledgerURL) else { return }
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: line)
     }
 
-    /// Best-effort read-only scan of recent `~/.codex/sessions` or `~/.claude/projects` JSONL transcripts
-    /// so new MaiaChat users can bootstrap Archon learnings from existing local agent history.
-    private static func readExternalCLISteeringSamples(
-        homeDirectory: URL,
-        maxSessions: Int
-    ) -> [(project: String, title: String, updatedAt: Date, messages: [String])] {
-        let fm = FileManager.default
-        let roots: [(source: String, url: URL)] = [
-            ("Claude Code", homeDirectory.appending(path: ".claude/projects", directoryHint: .isDirectory)),
-            ("Codex", homeDirectory.appending(path: ".codex/sessions", directoryHint: .isDirectory)),
-        ]
-        var jsonlFiles: [(source: String, url: URL, mtime: Date)] = []
-        for root in roots {
-            guard fm.fileExists(atPath: root.url.path),
-                  let enumerator = fm.enumerator(
-                    at: root.url,
-                    includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
-                    options: [.skipsHiddenFiles]
-                  ) else {
-                continue
-            }
-            var inspected = 0
-            while let fileURL = enumerator.nextObject() as? URL, inspected < 300 {
-                inspected += 1
-                guard fileURL.pathExtension.lowercased() == "jsonl" else { continue }
-                let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-                let size = values?.fileSize ?? 0
-                guard size > 200 && size < 4_000_000 else { continue }
-                jsonlFiles.append((root.source, fileURL, values?.contentModificationDate ?? .distantPast))
-            }
-        }
-
-        var out: [(project: String, title: String, updatedAt: Date, messages: [String])] = []
-        for entry in jsonlFiles.sorted(by: { $0.mtime > $1.mtime }).prefix(maxSessions) {
-            guard let text = try? String(contentsOf: entry.url, encoding: .utf8) else { continue }
-            var extracted: [String] = []
-            for rawLine in text.split(whereSeparator: \.isNewline).prefix(400) {
-                guard let data = rawLine.data(using: .utf8),
-                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    continue
-                }
-                if let msgText = extractUserTextFromExternalJSONL(obj),
-                   !ArchonPromptBuilder.isFillerMessage(msgText) {
-                    let clipped = msgText.count > 220 ? String(msgText.prefix(219)) + "…" : msgText
-                    extracted.append(clipped)
-                    if extracted.count >= 6 { break }
-                }
-            }
-            if !extracted.isEmpty {
-                let title = String(extracted[0].prefix(48))
-                out.append((entry.source, title, entry.mtime, extracted))
-            }
-        }
-        return out
+    public func readDecisionLedgerCount() -> Int {
+        guard let text = try? String(contentsOf: ledgerURL, encoding: .utf8) else { return 0 }
+        return text.split(whereSeparator: \.isNewline).count
     }
 
-    private static func extractUserTextFromExternalJSONL(_ obj: [String: Any]) -> String? {
-        // Claude Code format: { "type": "user", "message": { "role": "user", "content": "..." | [...] } }
-        if (obj["type"] as? String) == "user",
-           let message = obj["message"] as? [String: Any] {
-            if let str = message["content"] as? String {
-                let line = ArchonPromptBuilder.oneLine(str)
-                return line.hasPrefix("<") ? nil : line
-            }
-            if let parts = message["content"] as? [[String: Any]] {
-                let joined = parts.compactMap { ($0["type"] as? String) == "text" ? ($0["text"] as? String) : nil }.joined(separator: " ")
-                let line = ArchonPromptBuilder.oneLine(joined)
-                return line.isEmpty || line.hasPrefix("<") ? nil : line
-            }
+    private func mergePortablePoliciesIfNewer(into snapshot: inout ArchonKernelSnapshot) {
+        guard let data = try? Data(contentsOf: portablePoliciesURL),
+              let bundle = try? decoder.decode(PortablePolicyBundle.self, from: data) else {
+            return
         }
-        // Codex format: { "type": "response_item", "payload": { "role": "user", "content": [...] } }
-        if let payload = obj["payload"] as? [String: Any],
-           (payload["role"] as? String) == "user",
-           let parts = payload["content"] as? [[String: Any]] {
-            let joined = parts.compactMap { $0["text"] as? String }.joined(separator: " ")
-            let line = ArchonPromptBuilder.oneLine(joined)
-            return line.isEmpty || line.hasPrefix("<") ? nil : line
+        if snapshot.policies.isEmpty && !bundle.policies.isEmpty {
+            snapshot.policies = bundle.policies
+            snapshot.trustMatrix = bundle.trustMatrix
         }
-        return nil
+    }
+
+    /// Preserves only user-configured accent color, icon style, focus scope, and model routes if upgrading from v1.
+    private func migrateLegacyVisualAndRoutePreferences(into snapshot: inout ArchonKernelSnapshot) {
+        let legacyURL = fileURL.deletingLastPathComponent().appending(path: "archon-store.json")
+        guard let data = try? Data(contentsOf: legacyURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cfg = json["config"] as? [String: Any] else {
+            return
+        }
+        if let hex = cfg["accentHex"] as? String, !hex.isEmpty {
+            snapshot.config.accentHex = hex
+        }
+        if let iconRaw = cfg["iconStyle"] as? String, let icon = ArchonIconStyle(rawValue: iconRaw) {
+            snapshot.config.iconStyle = icon
+        }
+        if let focusRaw = cfg["focusPreset"] as? String, let focus = ArchonFocusPreset(rawValue: focusRaw) {
+            snapshot.config.focusPreset = focus
+        }
+        if let paths = cfg["watchedProjectPaths"] as? [String] {
+            snapshot.config.watchedProjectPaths = paths
+        }
+        if let primaryDict = cfg["primaryRoute"] as? [String: Any],
+           let ref = decodeRouteRef(primaryDict) {
+            snapshot.config.tier2PrimaryRoute = ref
+        }
+        if let fbArray = cfg["fallbackRoutes"] as? [[String: Any]] {
+            snapshot.config.tier2FallbackRoutes = fbArray.compactMap(decodeRouteRef)
+        }
+    }
+
+    private func decodeRouteRef(_ dict: [String: Any]) -> ArchonRouteRef? {
+        guard let endpointID = dict["endpointID"] as? String,
+              let provider = dict["provider"] as? String,
+              let modelID = dict["modelID"] as? String,
+              let label = dict["label"] as? String else {
+            return nil
+        }
+        return ArchonRouteRef(endpointID: endpointID, provider: provider, modelID: modelID, label: label)
     }
 }

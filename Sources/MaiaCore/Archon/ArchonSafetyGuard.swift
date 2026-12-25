@@ -1,7 +1,8 @@
 import Foundation
 
-/// Deterministic hard safety boundary for Archon tool-approval delegation.
-/// No LLM output or untrusted prompt-injection inside a child coding session can override these blocks.
+/// Deterministic hard safety boundary for MaiaChat's Archon Policy Kernel (Tier 0 base firewall).
+/// No compiled policy rule, LLM output, or untrusted prompt-injection inside a child coding session
+/// can ever bypass these unconditional safety blocks.
 public enum ArchonSafetyGuard {
     public enum Verdict: Equatable, Sendable {
         case safeReadOnly(reason: String)
@@ -43,8 +44,8 @@ public enum ArchonSafetyGuard {
         (#">\s*/dev/(?!null\b)"#, "Direct device node write"),
     ]
 
-    /// Safe developer build, test, lint, and inspection prefixes allowed under `.safeWorkspace` approval authority.
-    private static let safeBuildTestPrefixes: [String] = [
+    /// Safe developer build, test, lint, and inspection prefixes allowed for automated workspace verification.
+    public static let safeBuildTestPrefixes: [String] = [
         "swift test", "swift build", "swift package",
         "npm test", "npm run test", "npm run build", "npm run lint", "npm run typecheck", "npm run check",
         "pnpm test", "pnpm run test", "pnpm build", "pnpm run build", "pnpm lint", "pnpm typecheck",
@@ -58,83 +59,82 @@ public enum ArchonSafetyGuard {
         "xcodebuild test", "xcodebuild build", "make test", "make build",
     ]
 
-    /// Sensitive filenames/paths that Archon must never auto-approve mutating or exfiltrating.
+    /// Sensitive filenames/paths that Archon must never auto-approve reading, mutating, or exfiltrating.
     private static let sensitivePathTokens: [String] = [
         ".env", ".ssh", "id_rsa", "id_ed25519", "secrets", "credentials", "keychain", "token.json", "private.key",
     ]
 
-    /// Evaluates a pending tool call under Archon's configured `authority` and optional `workspacePath`.
-    public static func evaluate(
+    private static let readOnlyTools: Set<String> = [
+        "read_file", "list_files", "search_files", "git_status", "git_diff", "grep_search", "find_by_name", "list_media_models",
+    ]
+
+    private static let workspaceEditTools: Set<String> = [
+        "write_file", "edit_file", "sculta_3d", "generate_image", "generate_video",
+    ]
+
+    private static let shellTools: Set<String> = [
+        "run_command", "shell", "bash", "execute_command",
+    ]
+
+    /// Maps a pending tool call to its exact `ArchonCapability` and hard-safety `Verdict`.
+    public static func inspect(
         approval: WatchedPendingApproval,
-        authority: ArchonApprovalAuthority,
         workspacePath: String?
-    ) -> Verdict {
+    ) -> (capability: ArchonCapability, verdict: Verdict) {
         let tool = approval.toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        // 1. Read-only workspace inspection tools are always safe unless reading sensitive credential paths.
-        let readOnlyTools: Set<String> = [
-            "read_file", "list_files", "search_files", "git_status", "git_diff", "grep_search", "find_by_name", "list_media_models",
-        ]
+        // 1. Read-only workspace inspection tools (blocked if touching credentials).
         if readOnlyTools.contains(tool) || !approval.isMutating {
             if let path = extractPath(from: approval.argumentsJSON), isSensitivePath(path) {
-                return .blocked(reason: "Sensitive credential path `\(path)` requires human approval.")
+                return (.destructiveOrExternal, .blocked(reason: "Sensitive credential path `\(path)` requires human approval."))
             }
-            return .safeReadOnly(reason: "Read-only inspection tool `\(approval.toolName)`.")
+            return (.readInspection, .safeReadOnly(reason: "Read-only inspection tool `\(approval.toolName)`."))
         }
 
-        // 2. If authority is `.neverApprove`, Archon never auto-approves mutating tools.
-        if authority == .neverApprove {
-            return .blocked(reason: "Approval authority is set to Messages only; mutating tool waits for you.")
-        }
-
-        // 3. Computer-use / GUI automation tools always require human oversight for Archon.
+        // 2. Desktop / GUI computer-control tools are always hard-locked for Archon.
         if tool.hasPrefix("computer_") || tool.hasPrefix("noca_") || tool.hasPrefix("browser_noca") {
-            return .blocked(reason: "Desktop computer-control actions (`\(approval.toolName)`) require your direct review.")
+            return (.destructiveOrExternal, .blocked(reason: "Desktop computer-control actions (`\(approval.toolName)`) require your direct review."))
         }
 
-        // 4. File write / edit / media asset generation tools: verify workspace confinement & non-sensitive path.
-        if tool == "write_file" || tool == "edit_file" || tool == "sculta_3d"
-            || tool == "generate_image" || tool == "generate_video" {
+        // 3. Explicit deletion is always hard-locked.
+        if tool == "delete_file" {
+            return (.destructiveOrExternal, .blocked(reason: "Deleting files (`delete_file`) requires your explicit approval."))
+        }
+
+        // 4. Scoped file edits & workspace asset tools.
+        if workspaceEditTools.contains(tool) {
             let rawPath = extractPath(from: approval.argumentsJSON) ?? ""
             if isSensitivePath(rawPath) {
-                return .blocked(reason: "Modifying sensitive file `\(rawPath)` requires human approval.")
+                return (.destructiveOrExternal, .blocked(reason: "Modifying sensitive file `\(rawPath)` requires human approval."))
             }
             if let ws = workspacePath, !ws.isEmpty, !rawPath.isEmpty {
                 let rootURL = URL(fileURLWithPath: ws, isDirectory: true)
                 if LocalAgentLoopRunner.resolveSafePath(rawPath, within: rootURL) == nil {
-                    return .blocked(reason: "Path `\(rawPath)` escapes the project workspace.")
+                    return (.destructiveOrExternal, .blocked(reason: "Path `\(rawPath)` escapes the project workspace."))
                 }
             }
-            return .safeWorkspaceMutation(reason: "Workspace-scoped `\(approval.toolName)` on `\(rawPath.isEmpty ? "project file" : rawPath)`.")
+            return (.scopedFileEdits, .safeWorkspaceMutation(reason: "Workspace-scoped `\(approval.toolName)` on `\(rawPath.isEmpty ? "project file" : rawPath)`."))
         }
 
-        if tool == "delete_file" {
-            return .blocked(reason: "Deleting files (`delete_file`) requires your explicit approval.")
-        }
-
-        // 5. Shell commands: enforce hard blocks FIRST, then evaluate safe workspace build/test allowlist.
-        if tool == "run_command" || tool == "shell" || tool == "bash" || tool == "execute_command" {
+        // 5. Shell commands: check hard blocks FIRST, then safe build/test allowlist.
+        if shellTools.contains(tool) {
             let command = extractCommand(from: approval.argumentsJSON, fallbackSummary: approval.summary)
             if let blockedReason = matchHardBlockedShell(command) {
-                return .blocked(reason: "\(blockedReason) — blocked by Archon Safety Guard.")
+                return (.destructiveOrExternal, .blocked(reason: "\(blockedReason) — blocked by Archon Safety Guard."))
             }
             if LocalAgentLoopRunner.isDestructiveCommand(command) {
-                return .blocked(reason: "Destructive shell command detected by safety guard.")
+                return (.destructiveOrExternal, .blocked(reason: "Destructive shell command detected by safety guard."))
+            }
+            if containsExternalMutation(command) {
+                return (.destructiveOrExternal, .blocked(reason: "External network or remote git mutation requires human review."))
             }
             if isSafeBuildOrTestCommand(command) {
-                return .safeWorkspaceBuildOrTest(reason: "Safe workspace build/test/inspection command.")
+                return (.buildAndTest, .safeWorkspaceBuildOrTest(reason: "Safe workspace build/test/inspection command."))
             }
-            if authority == .fullWorkspace {
-                // In Full Workspace Autonomy, allow non-destructive workspace commands that do not push/deploy/network-pipe.
-                if containsExternalMutation(command) {
-                    return .blocked(reason: "External network or remote git mutation requires human review.")
-                }
-                return .safeWorkspaceMutation(reason: "Non-destructive workspace command under Full Workspace Autonomy.")
-            }
-            return .blocked(reason: "Shell command `\(clip(command, max: 80))` is outside safe build/test allowlist; left for you.")
+            return (.destructiveOrExternal, .blocked(reason: "Shell command `\(clip(command, max: 80))` is outside safe build/test allowlist; left for you."))
         }
 
-        return .blocked(reason: "Unrecognized mutating tool `\(approval.toolName)` requires your review.")
+        return (.destructiveOrExternal, .blocked(reason: "Unrecognized mutating tool `\(approval.toolName)` requires your review."))
     }
 
     /// Checks whether a candidate shell command hits any unconditional hard safety block.
@@ -154,9 +154,10 @@ public enum ArchonSafetyGuard {
     public static func isSafeBuildOrTestCommand(_ command: String) -> Bool {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        // Reject shell subshells/chaining into unknown external mutations.
-        if trimmed.contains("`") || trimmed.contains("$(") { return false }
-        // Split simple `&&` / `;` chains and require EVERY segment to be safe.
+        // Reject shell subshells, pipes, and redirections that could escape allowlisted prefixes.
+        if trimmed.contains("`") || trimmed.contains("$(") || trimmed.contains("|") || trimmed.contains(">") {
+            return false
+        }
         let segments = trimmed
             .replacingOccurrences(of: "&&", with: "\n")
             .replacingOccurrences(of: ";", with: "\n")
@@ -177,7 +178,7 @@ public enum ArchonSafetyGuard {
         return true
     }
 
-    private static func containsExternalMutation(_ command: String) -> Bool {
+    public static func containsExternalMutation(_ command: String) -> Bool {
         let patterns = [
             #"(?i)\bgit\s+push\b"#,
             #"(?i)\bgh\s+pr\s+(?:merge|create)\b"#,
@@ -193,14 +194,14 @@ public enum ArchonSafetyGuard {
         return false
     }
 
-    private static func isSensitivePath(_ rawPath: String) -> Bool {
+    public static func isSensitivePath(_ rawPath: String) -> Bool {
         let lower = rawPath.lowercased()
         return sensitivePathTokens.contains { token in
             lower == token || lower.hasSuffix("/\(token)") || lower.contains("/\(token)/") || lower.contains("\(token).")
         }
     }
 
-    private static func extractPath(from argsJSON: String) -> String? {
+    public static func extractPath(from argsJSON: String) -> String? {
         guard let data = argsJSON.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
@@ -213,7 +214,7 @@ public enum ArchonSafetyGuard {
         return nil
     }
 
-    private static func extractCommand(from argsJSON: String, fallbackSummary: String) -> String {
+    public static func extractCommand(from argsJSON: String, fallbackSummary: String) -> String {
         if let data = argsJSON.data(using: .utf8),
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             for key in ["command", "cmd", "script"] {

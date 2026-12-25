@@ -133,12 +133,12 @@ struct StudioMediaToolTests {
             argumentsJSON: "{}",
             isMutating: false
         )
-        let listVerdict = ArchonSafetyGuard.evaluate(
+        let (listCap, listVerdict) = ArchonSafetyGuard.inspect(
             approval: listApproval,
-            authority: .neverApprove,
             workspacePath: workspace
         )
         #expect(!listVerdict.isBlocked)
+        #expect(listCap == .readInspection)
 
         let safeImageApproval = WatchedPendingApproval(
             toolCallID: "2",
@@ -147,12 +147,12 @@ struct StudioMediaToolTests {
             argumentsJSON: #"{"prompt":"Studio lamp","path":"public/images/hero.png"}"#,
             isMutating: true
         )
-        let safeVerdict = ArchonSafetyGuard.evaluate(
+        let (safeCap, safeVerdict) = ArchonSafetyGuard.inspect(
             approval: safeImageApproval,
-            authority: .safeWorkspace,
             workspacePath: workspace
         )
         #expect(!safeVerdict.isBlocked)
+        #expect(safeCap == .scopedFileEdits)
 
         let escapeApproval = WatchedPendingApproval(
             toolCallID: "3",
@@ -161,7 +161,7 @@ struct StudioMediaToolTests {
             argumentsJSON: #"{"prompt":"Escape","path":"../../outside.png"}"#,
             isMutating: true
         )
-        #expect(ArchonSafetyGuard.evaluate(approval: escapeApproval, authority: .fullWorkspace, workspacePath: workspace).isBlocked)
+        #expect(ArchonSafetyGuard.inspect(approval: escapeApproval, workspacePath: workspace).verdict.isBlocked)
 
         let sensitiveApproval = WatchedPendingApproval(
             toolCallID: "4",
@@ -170,14 +170,30 @@ struct StudioMediaToolTests {
             argumentsJSON: #"{"prompt":"Sensitive","path":".env.png"}"#,
             isMutating: true
         )
-        #expect(ArchonSafetyGuard.evaluate(approval: sensitiveApproval, authority: .fullWorkspace, workspacePath: workspace).isBlocked)
+        #expect(ArchonSafetyGuard.inspect(approval: sensitiveApproval, workspacePath: workspace).verdict.isBlocked)
 
-        let blockedByPolicy = ArchonSafetyGuard.evaluate(
-            approval: safeImageApproval,
-            authority: .neverApprove,
-            workspacePath: workspace
+        // When scopedFileEdits is .alwaysAsk in the Trust Matrix, safe media generation queues for human confirmation rather than auto-executing.
+        var askMatrix = CapabilityTrustMatrix()
+        askMatrix.setLevel(.alwaysAsk, for: .scopedFileEdits)
+        let mediaSession = WatchedSessionSnapshot(
+            id: "media_s1",
+            title: "Hero",
+            projectName: "Site",
+            workspacePath: workspace,
+            status: .waitingApproval,
+            pendingApproval: safeImageApproval
         )
-        #expect(blockedByPolicy.isBlocked)
+        let evalResult = SymbolicPolicyEvaluator.evaluate(
+            event: .approvalRequested(sessionID: mediaSession.id),
+            session: mediaSession,
+            config: ArchonConfig(mode: .enforced),
+            trustMatrix: askMatrix,
+            policies: [],
+            runtime: ArchonRuntimeState()
+        )
+        let wasQueuedForHuman: Bool
+        if case .queueForHuman = evalResult { wasQueuedForHuman = true } else { wasQueuedForHuman = false }
+        #expect(wasQueuedForHuman)
     }
 
     @Test func flexibleSizePresetAndModelMatching() throws {

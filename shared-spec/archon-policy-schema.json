@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MaiaChat Archon v2 Portable Policy Bundle",
+  "description": "Shared declarative policy schema stored at ~/.maiachat/policies.json and consumed across macOS (Swift) and Windows/Linux (Tauri/Rust) builds.",
+  "type": "object",
+  "required": ["schemaVersion", "updatedAt", "trustMatrix", "policies"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "trustMatrix": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["level", "cleanApprovals", "denials"],
+            "properties": {
+              "level": {
+                "type": "string",
+                "enum": ["hardLocked", "alwaysAsk", "askFirst", "autonomous"]
+              },
+              "cleanApprovals": { "type": "integer", "minimum": 0 },
+              "denials": { "type": "integer", "minimum": 0 },
+              "autoPromoteAfter": { "type": ["integer", "null"], "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "policies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "enabled", "priority", "scope", "trigger", "matcher", "verification", "effect", "hitCount", "createdAt"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "priority": { "type": "integer" },
+          "trigger": {
+            "type": "string",
+            "enum": ["toolApproval", "sessionFailed", "sessionStopped", "sessionCompleted"]
+          },
+          "matcher": {
+            "type": "object",
+            "properties": {
+              "toolNames": { "type": "array", "items": { "type": "string" } },
+              "commandPrefixes": { "type": "array", "items": { "type": "string" } },
+              "pathPrefixes": { "type": "array", "items": { "type": "string" } },
+              "errorSubstrings": { "type": "array", "items": { "type": "string" } },
+              "messageSubstrings": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "hitCount": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

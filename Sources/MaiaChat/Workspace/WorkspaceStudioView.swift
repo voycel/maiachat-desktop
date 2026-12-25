@@ -1681,7 +1681,7 @@ struct WorkspaceStudioView: View {
             }
             Spacer(minLength: 8)
             Button("Delegate") {
-                app.archonStore.delegateSession(sessionID, matchedRule: offer.matchedLessonTitle)
+                app.archonStore.delegateSession(sessionID, matchedRule: offer.matchedRuleTitle)
                 app.pendingSelection = .archon
             }
             .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))

@@ -16,7 +16,7 @@ Most AI desktop apps are thin Electron wrappers around a single cloud API. MaiaC
 - **14 Local Engine Integrations:** Auto-detect, monitor, load/unload, and route across **oMLX**, **Ollama**, **LM Studio**, **llama.cpp**, **Unsloth**, **Strata**, **TensorFold**, **Splash**, **Rapid-MLX**, **mlx-serve**, **Magnitude**, **Qwegn**, **Sushi**, and **DankAttn** — complete with Apple Silicon unified memory (UMA) telemetry and hardware-fit hints.
 - **Unified Model Library (`~/AI-Models/`):** Manage MLX, GGUF, STQ, and Hugging Face weights across your internal SSD and external drives without duplicating files, plus a built-in Hugging Face downloader.
 - **3-Pane Code Studio & Multi-Session Coding Agents:** Run concurrent local coding sessions side by side with workspace file tree, syntax-highlighted diffs, git worktree support, embedded terminal, live web preview, built-in 3D GLB/OBJ viewer, Specialist Roster routing (Planner / Coder / Computer Operator / Fast Utility), and automatic 3-stage context compaction (`/compact`).
-- **Archon Autonomous Orchestrator:** A top-level supervisor across your concurrent coding sessions with **Paused**, **Learning (dry-run)**, and **Autonomous** modes, learned rules, and a deterministic `ArchonSafetyGuard` firewall that escalates destructive or risky actions to you.
+- **Archon Policy Kernel (Event-Driven Neuro-Symbolic Orchestrator):** A clean-room 3-tier supervisor across concurrent coding sessions — **Tier 0** deterministic compiled policies (`~/.maiachat/policies.json`), Per-Capability Trust Matrix, `ArchonSafetyGuard` firewall, transient retries, and Mechanical Verification Gate (`git` + build/test checks at 0 tokens in `<5ms`); **Tier 1** fast structured-JSON local triage; and **Tier 2** stateless deep steering with ordered multi-route failover across Local Engines, Subscription CLIs, Cloud APIs, MaiaChat Cloud Credits, and Colab.
 - **Local Media Studio (Images & Video):** Generate images and videos locally using **MFLUX**, **Diffusers**, **stable-diffusion.cpp**, **ComfyUI**, and **mlx-video**, backed by an Ed25519-signed engine catalog (`Sources/MaiaChat/Resources/MediaCatalog/`), persistent queue, and hardware-fit checks.
 - **Optional Local Computer Use:** Integrate native macOS desktop and browser control via optional out-of-process **NVIDIA NOCA** (`127.0.0.1` TLS + bearer auth) or **Dexter** bridges, protected by `ComputerUseSafetyGuard`, explicit approval cards, and a global **Panic-Stop (`⌃⌥⎋`)** shortcut.
 - **Local OpenAI-Compatible API Server & Remote GPU:** Expose your loaded local chat/image/video models to other local tools on `127.0.0.1` with scoped API keys, or connect a remote Windows/Linux GPU server over HTTPS.
@@ -105,7 +105,7 @@ If you enable Local Computer Control, macOS requires granting **Accessibility** 
 ├── Package.swift                  # Swift 6.0 package (zero external SwiftPM dependencies)
 ├── Sources/
 │   ├── MaiaCore/                  # Core non-UI library (Sendable, tested by MaiaCoreTests)
-│   │   ├── Archon/                # Autonomous command orchestrator, safety guard, lesson deltas
+│   │   ├── Archon/                # Event-driven Neuro-Symbolic Policy Kernel, Verification Gate & 3-tier cascade
 │   │   ├── Chat/                  # Streaming chat protocol & request types
 │   │   ├── LocalAPI/              # Loopback OpenAI-compatible HTTP server & scoped keys
 │   │   ├── LocalEngines/          # 14-engine scanner/controller, agent loop, compactor, swarm, bridges
@@ -148,7 +148,6 @@ MaiaChat Desktop is licensed under the **Apache License 2.0** — see [LICENSE](
 
 We believe in giving clear credit to the open-source projects whose work inspired or powers parts of this desktop app:
 
-- **[Cloudroom](https://github.com/davidondrej/cloudroom)** (Apache 2.0) — Archon's cache-friendly FNV-1a lesson-delta hashing, sweep/ping cadence, and Learning-to-Autonomous workflow in `Sources/MaiaCore/Archon/` are adapted in Swift from Cloudroom's Director design.
 - **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** (MIT) — Inspired the 3-stage context compaction architecture implemented in Swift in `Sources/MaiaCore/LocalEngines/SessionCompactor.swift`.
 - **[Three.js](https://github.com/mrdoob/three.js)** (MIT) — Bundled in `Sources/MaiaChat/Resources/Studio3DViewer/viewer_bundle.js` for the local 3D mesh viewer.
 - Optional out-of-process tools & ecosystems: [NVIDIA NOCA](https://github.com/NVIDIA/NOCA), [Steelman-Labs Dexter](https://github.com/Steelman-Labs/dexter), [oMLX](https://github.com/jundot/omlx), [llama.cpp](https://github.com/ggml-org/llama.cpp), [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai), [ComfyUI](https://github.com/Comfy-Org/ComfyUI), [MFLUX](https://github.com/filipstrand/mflux), and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp).

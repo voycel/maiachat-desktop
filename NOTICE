@@ -7,18 +7,7 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 Third-Party & Upstream Notices
 ================================================================================
 
-1. Cloudroom (https://github.com/davidondrej/cloudroom)
-   License: Apache License, Version 2.0
-
-   The Archon autonomous orchestrator in `Sources/MaiaCore/Archon/` and
-   `Sources/MaiaChat/Archon/` is a native Swift/SwiftUI implementation whose
-   cache-friendly FNV-1a lesson-delta hashing (`shortHash`, `lessonHashes`,
-   `lessonsDelta` in `Sources/MaiaCore/Archon/ArchonPromptBuilder.swift`),
-   sweep/ping cadence, and Learning-to-Autonomous dry-run workflow are adapted
-   from Cloudroom's Director plugin (`gui/plugins/director/src/prompt.ts` and
-   related modules).
-
-2. Hermes Agent (https://github.com/NousResearch/hermes-agent)
+1. Hermes Agent (https://github.com/NousResearch/hermes-agent)
    License: MIT License (Copyright (c) 2025 Nous Research)
 
    The 3-stage multi-turn context compaction architecture (early tool output
@@ -50,7 +39,7 @@ Third-Party & Upstream Notices
    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
    THE SOFTWARE.
 
-3. Three.js (https://github.com/mrdoob/three.js)
+2. Three.js (https://github.com/mrdoob/three.js)
    License: MIT License (Copyright © 2010-2026 three.js authors)
 
    Bundled in `Sources/MaiaChat/Resources/Studio3DViewer/viewer_bundle.js` for

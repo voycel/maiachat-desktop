@@ -82,6 +82,7 @@ extension WorkspaceStudioStore {
             error = message
             isQuotaErrorBanner = StudioErrorClassifier.isQuotaOrRateLimitError(message)
         }
+        onSessionNeedsArchonCheck?(sessionID)
     }
 
     func stopSessionRun(sessionID: String) {
@@ -178,6 +179,7 @@ extension WorkspaceStudioStore {
             archonSentLast: archonSentLast,
             markUnread: shouldMarkUnread ? true : nil
         )
+        onSessionNeedsArchonCheck?(sessionID)
     }
 
     func persistSessionRuntime(

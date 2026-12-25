@@ -2,30 +2,35 @@ import AppKit
 import MaiaCore
 import SwiftUI
 
-/// Top-level command workspace for Archon:
-/// Chat (with interactive Learning-mode proposals & history scan cards),
-/// Activity Logs, Learnings & Rules, and the Live Concurrent Sessions Board.
+/// Top-level Studio Graphite Command Center for MaiaChat's Archon v2 Neuro-Symbolic Policy Kernel:
+/// - **Command**: 3-Tier Cascade Telemetry Strip, Pending Human Decision Cards (with 1-click "Approve & Compile Auto-Rule"), and Direct Command composer.
+/// - **Policies**: Per-Capability Trust Matrix + Compiled Symbolic Policies (`~/.maiachat/policies.json`) with live hit counts and rule builder.
+/// - **Receipts**: Immutable Decision Receipt audit trail filterable by Tier 0 / Tier 1 / Tier 2 with exact latency, tokens saved, and mechanical verification evidence.
+/// - **Sessions**: Concurrent Local + Cloud coding sessions with 1-click Verify Workspace, Inspect, and Delegate controls.
 struct ArchonWorkspaceView: View {
     enum Tab: String, CaseIterable, Identifiable {
-        case chat = "Chat"
-        case logs = "Logs"
-        case learnings = "Learnings"
+        case command = "Command"
+        case policies = "Policies"
+        case receipts = "Receipts"
         case sessions = "Sessions"
 
         var id: String { rawValue }
     }
 
     @Environment(AppModel.self) private var app
-    @ViewState private var logFilter: ArchonLogKind? = nil
-    @ViewState private var newRuleScope: ArchonLessonScope = .general
-    @ViewState private var newRuleTarget = ""
-    @ViewState private var newRuleText = ""
+    @ViewState private var tierFilter: DecisionTier? = nil
+    @ViewState private var newPolicyName = ""
+    @ViewState private var newPolicyTool = "run_command"
+    @ViewState private var newPolicyCommandPrefix = "swift test"
+    @ViewState private var newPolicyPathPrefix = ""
+    @ViewState private var newPolicyProject = ""
+    @ViewState private var newPolicyGlobalScope = true
     @FocusState private var composerFocused: Bool
 
     private var archon: ArchonStore { app.archonStore }
     private var accent: Color { archon.accentColor }
     private var selectedTab: Tab {
-        get { Tab(rawValue: archon.activeTabRawValue) ?? .chat }
+        get { Tab(rawValue: archon.activeTabRawValue) ?? .command }
         nonmutating set { archon.activeTabRawValue = newValue.rawValue }
     }
 
@@ -36,12 +41,12 @@ struct ArchonWorkspaceView: View {
             Divider().overlay(Theme.hairline)
 
             switch selectedTab {
-            case .chat:
-                chatPane
-            case .logs:
-                logsPane
-            case .learnings:
-                learningsPane
+            case .command:
+                commandPane
+            case .policies:
+                policiesPane
+            case .receipts:
+                receiptsPane
             case .sessions:
                 sessionsPane
             }
@@ -51,21 +56,18 @@ struct ArchonWorkspaceView: View {
         .overlay(alignment: .bottom) {
             if !app.broadcastCleanMode {
                 NoticeBar(text: $bindableArchon.notice)
-                    .padding(.bottom, selectedTab == .chat ? 84 : 16)
+                    .padding(.bottom, selectedTab == .command ? 82 : 16)
             }
         }
         .onAppear {
             archon.refreshWatchedSessions()
             archon.markRead()
         }
-        .onChange(of: archon.messages.count) { _, _ in
-            archon.markRead()
-        }
         .onChange(of: selectedTab) { _, tab in
-            if tab == .sessions || tab == .logs {
+            if tab == .sessions || tab == .receipts {
                 archon.refreshWatchedSessions()
             }
-            if tab == .chat || tab == .logs {
+            if tab == .command || tab == .receipts {
                 archon.markRead()
             }
         }
@@ -79,10 +81,10 @@ struct ArchonWorkspaceView: View {
                 ArchonGlyph(style: archon.config.iconStyle, accent: accent, size: 20)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
-                        Text("Archon")
+                        Text("Archon Policy Kernel")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(Theme.textPrimary)
-                        modeStatusTag
+                        modeTag
                     }
                     Text(headerSubtitle)
                         .font(.system(size: 11))
@@ -119,1297 +121,801 @@ struct ArchonWorkspaceView: View {
                     .controlSize(.small)
                 } else {
                     Button {
-                        selectedTab = .chat
-                        archon.sweepNow()
+                        archon.inspectFocusNow()
                     } label: {
-                        Label("Sweep now", systemImage: "play.fill")
+                        Label("Inspect Focus", systemImage: "bolt.shield")
                             .font(.system(size: 11.5, weight: .medium))
                     }
-                    .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
-                    .help("Inspect stopped or waiting coding sessions right now")
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Run the 3-Tier Neuro-Symbolic Cascade across stopped or waiting sessions in focus")
                 }
-
-                Button {
-                    selectedTab = .chat
-                    archon.scanRecentThreads()
-                } label: {
-                    Label("Scan threads", systemImage: "text.magnifyingglass")
-                        .font(.system(size: 11.5, weight: .medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(archon.isRunning)
-                .help("Scan recent MaiaChat, Claude Code, and Codex threads to extract workflow rules")
 
                 Button {
                     archon.presentingSettings = true
                 } label: {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 12))
+                        .font(.system(size: 12, weight: .medium))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("Archon settings")
+                .help("Configure Tier 1 / Tier 2 routes, event watch, and verification commands")
             }
         }
-        .padding(.horizontal, Theme.space4)
+        .padding(.horizontal, Theme.space5)
         .padding(.vertical, 10)
         .background(Theme.cardBackground)
     }
 
-    private var modeStatusTag: some View {
-        let label: String = switch archon.config.mode {
-        case .off: "Paused"
-        case .learning: "Learning \(archon.learned.reviewed)/\(archon.config.learningGoal)"
-        case .autonomous: "Autonomous"
+    private var modeTag: some View {
+        let color: Color = switch archon.config.mode {
+        case .paused: Theme.textMuted
+        case .supervised: Theme.working
+        case .enforced: accent
         }
-        let fg: Color = switch archon.config.mode {
-        case .off: Theme.textMuted
-        case .learning: Theme.working
-        case .autonomous: accent
+        return HStack(spacing: 4) {
+            StatusDot(color: color, size: 6)
+            Text(archon.config.mode.displayName)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(color)
         }
-        let bg: Color = switch archon.config.mode {
-        case .off: Theme.raisedBackground
-        case .learning: Theme.working.opacity(0.12)
-        case .autonomous: accent.opacity(0.12)
-        }
-        return StudioTag(text: label, foreground: fg, background: bg, border: fg.opacity(0.28), monospaced: archon.config.mode == .learning)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: Theme.tagRadius))
     }
 
     private var headerSubtitle: String {
-        var parts: [String] = []
-        if let route = archon.activeRouteLabel ?? archon.config.primaryRoute?.label {
-            parts.append(archon.isUsingFallbackRoute ? "\(route) (fallback)" : route)
-        } else {
-            parts.append("Uses Studio route")
-        }
-        parts.append("Every \(formatInterval(archon.config.intervalMinutes))")
-        if archon.runningSessionsCount > 0 {
-            parts.append("\(archon.runningSessionsCount) running")
-        }
-        if archon.waitingApprovalCount > 0 {
-            parts.append("\(archon.waitingApprovalCount) waiting approval")
-        }
-        return parts.joined(separator: " · ")
+        if let status = archon.activityStatus { return status }
+        let modeText = archon.config.eventDrivenEnabled ? "Event-driven (<50ms)" : "Manual only"
+        let verifyText = archon.config.enableMechanicalVerification ? "Mechanical Verification ON" : "Verification OFF"
+        return "\(modeText) · \(verifyText) · \(archon.enabledPoliciesCount) compiled policies"
     }
 
     private func tabButton(_ tab: Tab) -> some View {
         let active = selectedTab == tab
         let badge: Int = switch tab {
-        case .chat: archon.pendingProposals.count
-        case .logs: 0
-        case .learnings: archon.learned.activeLessons.count
+        case .command: archon.openPendingDecisions.count
+        case .policies: archon.enabledPoliciesCount
+        case .receipts: archon.receipts.count
         case .sessions: archon.watchedSessions.count
         }
         return Button {
             selectedTab = tab
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Text(tab.rawValue)
-                    .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? Theme.textPrimary : Theme.textSecondary)
+                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
                 if badge > 0 {
                     Text("\(badge)")
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .monospacedDigit()
-                        .foregroundStyle(tab == .chat ? Theme.working : Theme.textMuted)
+                        .foregroundStyle(active ? accent : Theme.textMuted)
                 }
             }
+            .foregroundStyle(active ? Theme.textPrimary : Theme.textSecondary)
             .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(active ? Theme.cardBackground : .clear, in: RoundedRectangle(cornerRadius: Theme.tagRadius))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.tagRadius)
-                    .strokeBorder(active ? Theme.hairlineStrong : .clear, lineWidth: 0.75)
-            )
-            .contentShape(.rect)
+            .padding(.vertical, 5)
+            .background(active ? Theme.cardBackground : .clear, in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: - Chat Tab
+    // MARK: - 1. Command Pane (Cascade HUD + Pending Decisions + Direct Command)
 
-    private var chatPane: some View {
+    private var commandPane: some View {
         VStack(spacing: 0) {
-            if archon.messages.isEmpty && !archon.isRunning {
-                welcomeEmptyState
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Theme.space4) {
-                        ForEach(archon.messages) { msg in
-                            archonChatRow(msg)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.space4) {
+                    cascadeTelemetryStrip
+
+                    if let err = archon.error {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Theme.danger)
+                            Text(err)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.danger)
+                            Spacer()
+                            Button("Dismiss") { archon.error = nil }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 11))
                         }
-                        if archon.isRunning {
-                            liveStreamingCard
-                        }
+                        .padding(10)
+                        .background(Theme.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.controlRadius))
                     }
-                    .padding(Theme.space5)
-                    .frame(maxWidth: 840, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                }
-                .defaultScrollAnchor(.bottom)
-            }
 
-            VStack(spacing: Theme.space2) {
-                if let err = archon.error {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.danger)
-                            .padding(.top, 1)
-                        Text(app.redactedDiagnostic(err))
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.danger)
-                            .textSelection(.enabled)
-                        Spacer(minLength: 4)
-                        Button { archon.error = nil } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10))
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Theme.textMuted)
-                    }
-                    .padding(10)
-                    .background(Theme.danger.opacity(0.09), in: RoundedRectangle(cornerRadius: Theme.controlRadius))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius).strokeBorder(Theme.danger.opacity(0.28)))
-                }
-
-                archonComposer
-            }
-            .padding(.horizontal, Theme.space4)
-            .padding(.bottom, Theme.space4)
-            .padding(.top, Theme.space2)
-            .frame(maxWidth: 872)
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    private var welcomeEmptyState: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.space5) {
-                VStack(alignment: .leading, spacing: Theme.space3) {
-                    HStack(spacing: 12) {
-                        ArchonGlyph(style: archon.config.iconStyle, accent: accent, size: 32)
-                            .padding(10)
-                            .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.controlRadius))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: Theme.controlRadius)
-                                    .strokeBorder(accent.opacity(0.24), lineWidth: 0.75)
-                            )
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Archon Command Orchestrator")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(Theme.textPrimary)
-                            Text("Runs across your concurrent coding sessions, resolves safe workspace approvals, and unblocks stalled agents in your style.")
-                                .font(.system(size: 13))
+                    if !archon.openPendingDecisions.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Pending Decisions (\(archon.openPendingDecisions.count))")
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(Theme.textSecondary)
+                            ForEach(archon.openPendingDecisions) { decision in
+                                pendingDecisionCard(decision)
+                            }
                         }
                     }
 
-                    HStack(spacing: Theme.space2) {
-                        Button {
-                            archon.scanRecentThreads()
-                        } label: {
-                            Label("Scan recent threads", systemImage: "text.magnifyingglass")
+                    if archon.commandMessages.isEmpty && archon.openPendingDecisions.isEmpty && !archon.isRunning {
+                        emptyCommandOverview
+                    } else {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(archon.commandMessages) { msg in
+                                commandMessageCard(msg)
+                            }
+                            if archon.isRunning {
+                                liveKernelActivityCard
+                            }
                         }
-                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .regular))
-                        .disabled(archon.isRunning)
-
-                        Button {
-                            archon.applyStarterPack()
-                            selectedTab = .learnings
-                        } label: {
-                            Label("Add 5 starter rules", systemImage: "checklist")
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button {
-                            archon.sweepNow()
-                        } label: {
-                            Label("Sweep active threads", systemImage: "play.fill")
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(archon.isRunning)
                     }
-                    .padding(.top, 2)
                 }
-                .studioCard(padding: Theme.space5)
-
-                HStack(alignment: .top, spacing: Theme.space3) {
-                    welcomeStatCard(
-                        title: "1. Build trust in Learning",
-                        detail: "Archon dry-runs actions as proposals first. Approve, correct, or skip until you're ready for Autonomous mode.",
-                        tag: "\(archon.learned.reviewed)/\(archon.config.learningGoal) reviewed"
-                    )
-                    welcomeStatCard(
-                        title: "2. Hard safety firewall",
-                        detail: "Safe workspace edits & tests can be approved automatically; destructive shell, force-push, DB drops, and secrets are always blocked.",
-                        tag: archon.config.approvalAuthority.displayName
-                    )
-                    welcomeStatCard(
-                        title: "3. Multi-session parallel coding",
-                        detail: "Switch between Code Studio threads without stopping active agents. Archon watches all concurrent sessions together.",
-                        tag: "\(archon.watchedSessions.count) watched"
-                    )
-                }
-                .fixedSize(horizontal: false, vertical: true)
+                .padding(Theme.space5)
+                .frame(maxWidth: 920, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
-            .padding(Theme.space6)
-            .frame(maxWidth: 840, alignment: .leading)
-            .frame(maxWidth: .infinity)
+
+            Divider().overlay(Theme.hairline)
+            commandComposer
         }
     }
 
-    private func welcomeStatCard(title: String, detail: String, tag: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            StudioTag(text: tag, foreground: Theme.textSecondary, background: Theme.raisedBackground, monospaced: true)
+    private var cascadeTelemetryStrip: some View {
+        HStack(spacing: 10) {
+            telemetryStatCard(
+                title: "Tier 0 Symbolic",
+                value: "\(archon.stats.tier0Decisions)",
+                detail: "\(archon.stats.tier0RatioPercent)% zero-token",
+                tint: Theme.done
+            )
+            telemetryStatCard(
+                title: "Tier 1 / Tier 2",
+                value: "\(archon.stats.tier1Decisions) / \(archon.stats.tier2Decisions)",
+                detail: "Fast local · Deep steer",
+                tint: accent
+            )
+            telemetryStatCard(
+                title: "Tokens Saved",
+                value: formatCompactCount(archon.stats.estimatedTokensSaved),
+                detail: "\(formatCompactCount(archon.stats.totalTokensUsed)) used",
+                tint: Theme.done
+            )
+            telemetryStatCard(
+                title: "Verifications",
+                value: "\(archon.stats.verificationsPassed) pass",
+                detail: "\(archon.stats.falseCompletionsCaught) bugs caught",
+                tint: archon.stats.falseCompletionsCaught > 0 ? Theme.working : Theme.textSecondary
+            )
+        }
+    }
+
+    private func telemetryStatCard(title: String, value: String, detail: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-            Text(detail)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .studioCard(padding: Theme.space4)
-    }
-
-    @ViewBuilder
-    private func archonChatRow(_ msg: ArchonChatMessage) -> some View {
-        if msg.role == .user {
-            HStack {
-                Spacer(minLength: 80)
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(msg.content)
-                        .font(app.studioStore.uiFont(13.5))
-                        .foregroundStyle(Theme.textPrimary)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: Theme.bubbleRadius))
-                    if let sid = msg.referencedSessionID {
-                        jumpToSessionButton(sessionID: sid)
-                    }
-                }
-            }
-        } else {
-            VStack(alignment: .leading, spacing: Theme.space3) {
-                HStack(spacing: 6) {
-                    ArchonGlyph(style: archon.config.iconStyle, accent: accent, size: 14)
-                    Text(msg.authorLabel ?? "Archon")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.textSecondary)
-                    Spacer()
-                    Text(relativeTimestamp(msg.createdAt))
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(Theme.textMuted)
-                }
-
-                if !msg.content.isEmpty {
-                    MarkdownView(text: msg.content)
-                }
-
-                if let sid = msg.referencedSessionID {
-                    jumpToSessionButton(sessionID: sid)
-                }
-
-                if let propID = msg.proposalID,
-                   let proposal = archon.proposals.first(where: { $0.id == propID }) {
-                    ArchonProposalCardView(
-                        proposal: proposal,
-                        accent: accent,
-                        onOpenSession: { openSessionInStudio(proposal.sessionID) },
-                        onApprove: { archon.approveProposal(proposal.id) },
-                        onCorrect: { text, scope, execute in
-                            archon.correctProposal(proposal.id, correctionText: text, scope: scope, executeCorrectedMessage: execute)
-                        },
-                        onSkip: { archon.skipProposal(proposal.id) }
-                    )
-                }
-
-                if let scanID = msg.scanCardID,
-                   let card = archon.scans.first(where: { $0.id == scanID }) {
-                    ArchonScanCardView(
-                        card: card,
-                        accent: accent,
-                        onSave: { keptIDs in
-                            archon.saveScanCard(card.id, keptItemIDs: keptIDs)
-                        }
-                    )
-                }
-
-                if let milestone = msg.graduateMilestone,
-                   archon.config.mode == .learning,
-                   !archon.learned.dismissedModeCards.contains("grad-\(milestone)") {
-                    HStack(spacing: Theme.space2) {
-                        Button("Switch to Autonomous") {
-                            archon.graduateToAutonomous()
-                        }
-                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
-
-                        Button("Keep learning") {
-                            archon.dismissModeCard("grad-\(milestone)")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        Spacer()
-                    }
-                    .padding(.top, 2)
-                }
-            }
-            .padding(.leading, Theme.space4)
-            .padding(.trailing, Theme.space4)
-            .padding(.vertical, Theme.space3)
-            .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.cardRadius))
-            .overlay(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(accent.opacity(0.7))
-                    .frame(width: 2.5)
-                    .padding(.vertical, 10)
-                    .padding(.leading, 1)
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.cardRadius)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
-            )
-        }
-    }
-
-    private var liveStreamingCard: some View {
-        VStack(alignment: .leading, spacing: Theme.space2) {
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.mini)
-                Text(archon.activityStatus ?? "Thinking…")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
-                Spacer()
-                if let route = archon.activeRouteLabel {
-                    StudioTag(text: route, monospaced: true)
-                }
-            }
-            if !archon.streamingReasoning.isEmpty {
-                DisclosureGroup("Reasoning") {
-                    Text(archon.streamingReasoning)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.top, 4)
-                }
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(Theme.textMuted)
-            }
-            if !archon.streamingText.isEmpty {
-                MarkdownView(text: archon.streamingText)
-            }
+            Text(value)
+                .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+            Text(detail)
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
         }
-        .studioCard(padding: Theme.space4, border: accent.opacity(0.35))
-    }
-
-    private var archonComposer: some View {
-        @Bindable var bindableArchon = app.archonStore
-        return HStack(alignment: .bottom, spacing: Theme.space2) {
-            TextField(
-                "Ask Archon to check threads, teach a rule, or set priorities…",
-                text: $bindableArchon.draft,
-                axis: .vertical
-            )
-            .textFieldStyle(.plain)
-            .font(app.studioStore.uiFont(13.5))
-            .lineLimit(1...5)
-            .focused($composerFocused)
-            .onSubmit {
-                if !NSEvent.modifierFlags.contains(.shift) {
-                    archon.sendChatMessage()
-                }
-            }
-
-            if archon.isRunning {
-                Button {
-                    archon.stopCurrentTurn()
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 11))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            } else {
-                Button {
-                    archon.sendChatMessage()
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
-                .disabled(archon.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(.horizontal, Theme.space3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.composerRadius))
+        .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.composerRadius)
-                .strokeBorder(composerFocused ? accent.opacity(0.55) : Theme.hairlineStrong, lineWidth: 1)
+            RoundedRectangle(cornerRadius: Theme.controlRadius)
+                .strokeBorder(Theme.hairline, lineWidth: 1)
         )
     }
 
-    // MARK: - Logs Tab
-
-    private var logsPane: some View {
-        let filtered = archon.logs.filter { logFilter == nil || $0.kind == logFilter }
-        return VStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    logFilterChip(label: "All (\(archon.logs.count))", kind: nil)
-                    ForEach(ArchonLogKind.allCases, id: \.self) { kind in
-                        let count = archon.logs.count { $0.kind == kind }
-                        if count > 0 {
-                            logFilterChip(label: "\(kind.displayName) (\(count))", kind: kind)
-                        }
-                    }
-                }
-                .padding(.horizontal, Theme.space4)
-                .padding(.vertical, 10)
-            }
-            Divider().overlay(Theme.hairline)
-
-            if filtered.isEmpty {
-                VStack(spacing: Theme.space2) {
-                    Spacer()
-                    Text("No Archon activity logged yet")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.textPrimary)
-                    Text("Run a sweep or leave Archon running in Learning or Autonomous mode to see every decision recorded here.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Theme.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 420)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Theme.space2) {
-                        ForEach(filtered) { entry in
-                            logRow(entry)
-                        }
-                    }
-                    .padding(Theme.space4)
-                    .frame(maxWidth: 920, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                }
-            }
-        }
-    }
-
-    private func logFilterChip(label: String, kind: ArchonLogKind?) -> some View {
-        let active = logFilter == kind
-        return Button {
-            logFilter = kind
-        } label: {
-            Text(label)
-                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? Theme.textPrimary : Theme.textSecondary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(active ? Theme.cardBackground : Theme.raisedBackground, in: RoundedRectangle(cornerRadius: Theme.tagRadius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.tagRadius)
-                        .strokeBorder(active ? accent.opacity(0.45) : Theme.hairline, lineWidth: 0.75)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func logRow(_ entry: ArchonLogEntry) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func pendingDecisionCard(_ decision: PendingHumanDecision) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                logKindTag(entry.kind)
-                StudioTag(
-                    text: entry.mode == .autonomous ? "Autonomous" : "Dry run",
-                    foreground: Theme.textMuted,
-                    background: Theme.raisedBackground
-                )
-                Button {
-                    openSessionInStudio(entry.sessionID)
-                } label: {
-                    Text(entry.sessionTitle)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.plain)
-
-                if !entry.projectName.isEmpty {
-                    Text("· \(entry.projectName)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textMuted)
-                        .lineLimit(1)
-                }
+                Text(decision.proposedByTier.compactTag)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                Text(decision.capability.displayName)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
                 Spacer()
-                Text(relativeTimestamp(entry.timestamp))
-                    .font(.system(size: 11, design: .monospaced))
+                Text(decision.projectName)
+                    .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(Theme.textMuted)
             }
 
-            Text(entry.why)
+            Text(decision.title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+
+            Text(decision.rationale)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .textSelection(.enabled)
+
+            if let v = decision.verification {
+                verificationBadgeView(v)
+            }
+
+            HStack(spacing: 8) {
+                if let compiled = decision.compilablePolicy {
+                    Button {
+                        archon.resolvePendingDecision(decision.id, approve: true, compileAutoRule: true)
+                    } label: {
+                        Label("Approve & Compile Auto-Rule", systemImage: "bolt.badge.checkmark")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+                    .help("Approves now and compiles `\(compiled.name)` into ~/.maiachat/policies.json so future matches run at Tier 0 (0 tokens)")
+                }
+
+                Button("Approve Once") {
+                    archon.resolvePendingDecision(decision.id, approve: true, compileAutoRule: false)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Deny", role: .destructive) {
+                    archon.resolvePendingDecision(decision.id, approve: false, compileAutoRule: false)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(14)
+        .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.controlRadius)
+                .strokeBorder(Theme.working.opacity(0.42), lineWidth: 1)
+        )
+    }
+
+    private var emptyCommandOverview: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Event-Driven Neuro-Symbolic Supervision")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+            Text("Archon wakes instantly (<50ms) when a coding session requests tool approval, hits a transient error, or finishes work. Routine checks run deterministically at Tier 0 (0 tokens), ambiguous stops triage via your fast local Tier-1 model, and complex steering escalates to your Tier-2 Local, Subscription, Cloud, or Colab model.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
 
-            if let tool = entry.toolSummary, !tool.isEmpty {
-                Text(tool)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(Theme.textPrimary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.tagRadius))
-            }
+            HStack(spacing: 8) {
+                Button("Inspect Focus Sessions") {
+                    archon.inspectFocusNow()
+                }
+                .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
 
-            if let sent = entry.sentMessage, !sent.isEmpty {
-                Text(sent)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textPrimary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.raisedBackground, in: RoundedRectangle(cornerRadius: Theme.tagRadius))
+                Button("Configure Policies & Trust Matrix") {
+                    selectedTab = .policies
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Model Routes & Settings…") {
+                    archon.presentingSettings = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
         }
-        .studioCard(padding: Theme.space3)
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.controlRadius)
+                .strokeBorder(Theme.hairline, lineWidth: 1)
+        )
     }
 
-    private func logKindTag(_ kind: ArchonLogKind) -> some View {
-        let color: Color = switch kind {
-        case .unblocked, .approvedTool, .retried: accent
-        case .deniedTool: Theme.danger
-        case .needsYou, .proposed: Theme.working
-        case .finished: Theme.done
-        case .skipped, .learned: Theme.textSecondary
+    private func commandMessageCard(_ msg: ArchonCommandMessage) -> some View {
+        let isUser = msg.role == .user
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(isUser ? "You" : "Archon Kernel")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(isUser ? Theme.textPrimary : accent)
+                if let tier = msg.tier {
+                    Text(tier.compactTag)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Theme.textMuted)
+                }
+                if let route = msg.routeLabel {
+                    Text("· \(route)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.textMuted)
+                }
+                Spacer()
+                Text(msg.createdAt.formatted(date: .omitted, time: .shortened))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Theme.textMuted)
+            }
+            Text(msg.content)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.textPrimary)
+                .textSelection(.enabled)
         }
-        return StudioTag(text: kind.displayName, foreground: color, background: color.opacity(0.12), border: color.opacity(0.28))
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isUser ? Theme.raisedBackground : Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.controlRadius)
+                .strokeBorder(isUser ? Theme.hairline : accent.opacity(0.24), lineWidth: 0.75)
+        )
     }
 
-    // MARK: - Learnings Tab
+    private var liveKernelActivityCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(archon.activityStatus ?? "Evaluating…")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(accent)
+                if let route = archon.activeRouteLabel {
+                    Text("· \(route)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textMuted)
+                }
+            }
+            if !archon.streamingText.isEmpty {
+                Text(archon.streamingText)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.textPrimary)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.controlRadius)
+                .strokeBorder(accent.opacity(0.35), lineWidth: 1)
+        )
+    }
 
-    private var learningsPane: some View {
+    private var commandComposer: some View {
+        @Bindable var bindableArchon = app.archonStore
+        return HStack(spacing: 10) {
+            TextField("Issue a command across watched coding sessions (e.g. \"Verify all idle repos and unblock safe failures\")…", text: $bindableArchon.draft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .focused($composerFocused)
+                .onSubmit {
+                    archon.sendCommand()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Theme.raisedBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.controlRadius)
+                        .strokeBorder(Theme.hairline, lineWidth: 1)
+                )
+
+            Button {
+                archon.sendCommand()
+            } label: {
+                Label("Run", systemImage: "paperplane.fill")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(StudioPrimaryButtonStyle(controlSize: .regular))
+            .disabled(archon.isRunning || archon.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(.horizontal, Theme.space5)
+        .padding(.vertical, 12)
+        .background(Theme.cardBackground)
+    }
+
+    // MARK: - 2. Policies Pane (Per-Capability Trust Matrix + Compiled Symbolic Policies)
+
+    private var policiesPane: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Theme.space4) {
-                // Trust & mode overview card
-                VStack(alignment: .leading, spacing: Theme.space3) {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Autonomy & trust")
+            VStack(alignment: .leading, spacing: Theme.space5) {
+                // Trust Matrix
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Per-Capability Trust Matrix")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(Theme.textPrimary)
-                            Text("Teach Archon how you review, verify, and approve changes. At \(archon.config.learningGoal) reviewed turns, Learning graduates to Autonomous.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.textSecondary)
+                            Text("Grant autonomy independently per risk class. Destructive, secret, and GUI actions remain permanently hard-locked.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.textMuted)
                         }
                         Spacer()
-                        Picker("Mode", selection: Binding(
-                            get: { archon.config.mode },
-                            set: { archon.setMode($0) }
-                        )) {
-                            ForEach(ArchonMode.allCases) { mode in
-                                Text(mode.displayName).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 260)
-                    }
-
-                    // Progress bar
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Reviewed learning turns")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Theme.textSecondary)
-                            Spacer()
-                            Text("\(archon.learned.reviewed) / \(archon.config.learningGoal) · \(archon.learned.activeLessons.count) active rules")
-                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.textPrimary)
-                        }
-                        GeometryReader { geo in
-                            let ratio = min(1.0, Double(archon.learned.reviewed) / Double(max(1, archon.config.learningGoal)))
-                            ZStack(alignment: .leading) {
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(Theme.raisedBackground)
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(accent)
-                                    .frame(width: max(4, geo.size.width * ratio))
-                            }
-                        }
-                        .frame(height: 6)
-                    }
-
-                    HStack(spacing: Theme.space3) {
-                        Picker("Approval authority", selection: Binding(
-                            get: { archon.config.approvalAuthority },
-                            set: { next in archon.updateConfig { $0.approvalAuthority = next } }
-                        )) {
-                            ForEach(ArchonApprovalAuthority.allCases) { auth in
-                                Text(auth.displayName).tag(auth)
-                            }
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-
-                        Spacer()
-
-                        Button("Add Starter Pack") {
-                            archon.applyStarterPack()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button("Scan Recent Threads") {
-                            selectedTab = .chat
-                            archon.scanRecentThreads()
-                        }
-                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
-                        .disabled(archon.isRunning)
-                    }
-                }
-                .studioCard(padding: Theme.space4)
-
-                // Add rule form
-                VStack(alignment: .leading, spacing: Theme.space2) {
-                    Text("Add a rule directly")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-
-                    HStack(spacing: 8) {
-                        Picker("Scope", selection: $newRuleScope) {
-                            Text("Always").tag(ArchonLessonScope.general)
-                            Text("Project").tag(ArchonLessonScope.project)
-                        }
-                        .labelsHidden()
-                        .frame(width: 96)
-
-                        if newRuleScope == .project {
-                            TextField("Project name", text: $newRuleTarget)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 150)
-                        }
-
-                        TextField("e.g. Run swift test after code edits before summarizing", text: $newRuleText)
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit { submitManualRule() }
-
-                        Button("Add rule") {
-                            submitManualRule()
-                        }
-                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
-                        .disabled(newRuleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
-                .studioCard(padding: Theme.space4)
-
-                // Rules list
-                VStack(alignment: .leading, spacing: Theme.space2) {
-                    HStack {
-                        Text("Rules (\(archon.learned.lessons.count))")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.textPrimary)
-                        Spacer()
-                        Text("Passive mini-scan buffer: \(archon.upskill.entries.count)/\(archon.upskill.adaptiveThreshold(activeLessonCount: archon.learned.activeLessons.count)) prompts")
-                            .font(.system(size: 11, design: .monospaced))
-                            .monospacedDigit()
+                        Text(archon.portablePoliciesPathDisplay)
+                            .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(Theme.textMuted)
                     }
 
-                    if archon.learned.lessons.isEmpty {
-                        Text("No rules saved yet. Click \"Scan Recent Threads\" or \"Add Starter Pack\" above to bootstrap Archon.")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(Theme.textSecondary)
-                            .padding(.vertical, 12)
+                    ForEach(ArchonCapability.allCases) { cap in
+                        trustMatrixRow(cap)
+                    }
+                }
+                .padding(16)
+                .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.controlRadius)
+                        .strokeBorder(Theme.hairline, lineWidth: 1)
+                )
+
+                // Compiled Policy Builder
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Compile New Tier-0 Symbolic Policy")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+
+                    HStack(spacing: 8) {
+                        TextField("Policy name (e.g. Allow swift test)", text: $newPolicyName)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Tool (e.g. run_command)", text: $newPolicyTool)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 150)
+                        TextField("Command prefix (e.g. swift test)", text: $newPolicyCommandPrefix)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 180)
+                    }
+                    HStack(spacing: 8) {
+                        Toggle("Global scope", isOn: $newPolicyGlobalScope)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 11.5))
+                        if !newPolicyGlobalScope {
+                            TextField("Project name", text: $newPolicyProject)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 160)
+                        }
+                        TextField("Optional path prefix (e.g. Sources/)", text: $newPolicyPathPrefix)
+                            .textFieldStyle(.roundedBorder)
+                        Spacer()
+                        Button("Compile Policy") {
+                            let scope: PolicyScope = newPolicyGlobalScope || newPolicyProject.trimmingCharacters(in: .whitespaces).isEmpty
+                                ? .global
+                                : .project(newPolicyProject.trimmingCharacters(in: .whitespaces))
+                            archon.addManualPolicy(
+                                name: newPolicyName,
+                                scope: scope,
+                                trigger: .toolApproval,
+                                toolName: newPolicyTool,
+                                commandPrefix: newPolicyCommandPrefix,
+                                pathPrefix: newPolicyPathPrefix,
+                                effect: .allowTool(note: "User-compiled Tier-0 rule")
+                            )
+                            newPolicyName = ""
+                        }
+                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+                        .disabled(newPolicyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .padding(16)
+                .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.controlRadius)
+                        .strokeBorder(Theme.hairline, lineWidth: 1)
+                )
+
+                // Existing compiled policies
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Compiled Policies (\(archon.policies.count))")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+
+                    if archon.policies.isEmpty {
+                        Text("No compiled rules yet. Approve any pending action with \"Approve & Compile Auto-Rule\" or compile one above.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textMuted)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
                     } else {
-                        ForEach(archon.learned.lessons) { lesson in
-                            lessonRow(lesson)
+                        ForEach(archon.policies) { rule in
+                            compiledPolicyRow(rule)
                         }
                     }
                 }
             }
             .padding(Theme.space5)
-            .frame(maxWidth: 920, alignment: .leading)
+            .frame(maxWidth: 960, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
     }
 
-    private func lessonRow(_ lesson: ArchonLesson) -> some View {
-        HStack(alignment: .top, spacing: Theme.space3) {
-            Toggle("", isOn: Binding(
-                get: { !lesson.disabled },
-                set: { _ in archon.toggleLessonDisabled(lesson.id) }
-            ))
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .labelsHidden()
-            .padding(.top, 2)
-
-            VStack(alignment: .leading, spacing: 4) {
+    private func trustMatrixRow(_ cap: ArchonCapability) -> some View {
+        let entry = archon.trustMatrix.entry(for: cap)
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    StudioTag(
-                        text: lesson.scope == .general ? "Always" : (lesson.target ?? lesson.scope.displayName),
-                        foreground: lesson.disabled ? Theme.textMuted : Theme.textSecondary
-                    )
-                    StudioTag(
-                        text: lessonSourceLabel(lesson.source),
-                        foreground: Theme.textMuted,
-                        background: Theme.raisedBackground
-                    )
+                    Text(cap.displayName)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                    if entry.cleanApprovals > 0 {
+                        Text("\(entry.cleanApprovals) ok")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(Theme.done)
+                    }
                 }
-                Text(lesson.words)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(lesson.disabled ? Theme.textMuted : Theme.textPrimary)
-                if !lesson.meaning.isEmpty && lesson.meaning != lesson.words {
-                    Text(lesson.meaning)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            Button {
-                archon.deleteLesson(lesson.id)
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 11.5))
+                Text(cap.description)
+                    .font(.system(size: 11))
                     .foregroundStyle(Theme.textMuted)
             }
-            .buttonStyle(.borderless)
-            .help("Delete rule")
+            Spacer()
+            if cap.isPermanentlyLocked {
+                Label("Hard Locked", systemImage: "lock.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.danger)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Theme.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+            } else {
+                Picker("", selection: Binding(
+                    get: { entry.level },
+                    set: { archon.setCapabilityTrust($0, for: cap) }
+                )) {
+                    Text("Always Ask").tag(CapabilityTrustLevel.alwaysAsk)
+                    Text("Ask First").tag(CapabilityTrustLevel.askFirst)
+                    Text("Autonomous").tag(CapabilityTrustLevel.autonomous)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 240)
+            }
         }
-        .studioCard(padding: Theme.space3, background: lesson.disabled ? Theme.raisedBackground.opacity(0.45) : Theme.cardBackground)
+        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+        .background(Theme.raisedBackground.opacity(0.6), in: RoundedRectangle(cornerRadius: Theme.chipRadius))
     }
 
-    private func submitManualRule() {
-        let trimmed = newRuleText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let target = newRuleScope == .project ? newRuleTarget.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        archon.addManualLesson(scope: newRuleScope, target: target?.isEmpty == true ? nil : target, words: trimmed)
-        newRuleText = ""
+    private func compiledPolicyRow(_ rule: CompiledPolicyRule) -> some View {
+        HStack(spacing: 10) {
+            Toggle("", isOn: Binding(
+                get: { rule.enabled },
+                set: { _ in archon.togglePolicyEnabled(rule.id) }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.mini)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(rule.name)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(rule.enabled ? Theme.textPrimary : Theme.textMuted)
+                    Text(rule.scope.displayLabel)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                }
+                Text("\(rule.trigger.displayName) · \(rule.effect.summary)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+
+            Spacer()
+
+            Text("\(rule.hitCount) hits")
+                .font(.system(size: 10.5, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(Theme.textMuted)
+
+            Button {
+                archon.deletePolicy(rule.id)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textMuted)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.controlRadius)
+                .strokeBorder(Theme.hairline, lineWidth: 0.75)
+        )
     }
 
-    private func lessonSourceLabel(_ source: ArchonLessonSource) -> String {
-        switch source {
-        case .taught: "Taught"
-        case .scan: "History scan"
-        case .autoMiniScan: "Auto-learned"
-        case .starterPack: "Starter pack"
+    // MARK: - 3. Receipts Pane (Immutable Decision Audit Trail)
+
+    private var receiptsPane: some View {
+        let filtered = archon.receipts.filter { tierFilter == nil || $0.tier == tierFilter }
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                filterChip("All (\(archon.receipts.count))", active: tierFilter == nil) { tierFilter = nil }
+                ForEach(DecisionTier.allCases) { tier in
+                    let count = archon.receipts.count { $0.tier == tier }
+                    filterChip("\(tier.compactTag) (\(count))", active: tierFilter == tier) { tierFilter = tier }
+                }
+                Spacer()
+                Text("Append-only audit ledger: archon-decisions.jsonl")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(Theme.textMuted)
+            }
+            .padding(.horizontal, Theme.space5)
+            .padding(.vertical, 10)
+            .background(Theme.cardBackground)
+
+            Divider().overlay(Theme.hairline)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if filtered.isEmpty {
+                        Text("No Decision Receipts recorded for this filter yet.")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.textMuted)
+                            .padding(24)
+                    } else {
+                        ForEach(filtered) { receipt in
+                            receiptCard(receipt)
+                        }
+                    }
+                }
+                .padding(Theme.space5)
+                .frame(maxWidth: 960, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
         }
     }
 
-    // MARK: - Live Concurrent Sessions Tab
+    private func receiptCard(_ r: IncidentDecision) -> some View {
+        let tierColor: Color = switch r.tier {
+        case .tier0Symbolic: Theme.done
+        case .tier1FastTriage: accent
+        case .tier2DeepSteer: Theme.working
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(r.tier.compactTag)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(tierColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(tierColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+
+                Text(r.outcome.displayName)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+
+                Text("· \(r.projectName) / \(r.sessionTitle)")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+
+                Spacer()
+
+                Text("\(r.latencyMs)ms · \(r.tokensUsed) tok")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textMuted)
+
+                Text(r.timestamp.formatted(date: .omitted, time: .shortened))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(Theme.textMuted)
+            }
+
+            Text(r.actionSummary)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+
+            Text(r.rationale)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.textSecondary)
+
+            if let v = r.verification {
+                verificationBadgeView(v)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.controlRadius)
+                .strokeBorder(Theme.hairline, lineWidth: 0.75)
+        )
+    }
+
+    private func verificationBadgeView(_ v: VerificationReceipt) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: v.passed ? "checkmark.seal.fill" : "xmark.octagon.fill")
+                .foregroundStyle(v.passed ? Theme.done : Theme.danger)
+            Text("`\(v.command)` · exit \(v.exitCode) · \(v.durationMs)ms · \(v.changedFileCount) changed file(s)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background((v.passed ? Theme.done : Theme.danger).opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    // MARK: - 4. Sessions Pane (Concurrent Local + Cloud Sessions)
 
     private var sessionsPane: some View {
-        let sorted = archon.watchedSessions.sorted { lhs, rhs in
-            if lhs.status.priorityRank != rhs.status.priorityRank {
-                return lhs.status.priorityRank < rhs.status.priorityRank
-            }
-            if lhs.pinned != rhs.pinned { return lhs.pinned }
-            return lhs.updatedAt > rhs.updatedAt
-        }
-
-        return ScrollView {
-            VStack(alignment: .leading, spacing: Theme.space4) {
-                HStack(spacing: Theme.space3) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Concurrent coding sessions")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Theme.textPrimary)
-                        Text("All local and cloud coding threads run in parallel. Archon monitors stopped threads and pending workspace approvals.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                    Spacer()
-                    Button {
-                        Task {
-                            await app.studioStore.createNewSession(engineStore: app.engineStore)
-                            app.pendingSelection = .codeStudio
-                        }
-                    } label: {
-                        Label("New parallel thread", systemImage: "plus")
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    Button {
-                        archon.refreshWatchedSessions()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Refresh session status")
-                }
-
-                if sorted.isEmpty {
-                    VStack(spacing: Theme.space2) {
-                        Text("No coding sessions yet")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(Theme.textPrimary)
-                        Text("Open a project in Code Studio and start one or more coding threads. Archon will track them here automatically.")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 40)
-                    .studioCard()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                if archon.watchedSessions.isEmpty {
+                    Text("No active or saved coding sessions yet. Open Code Studio to start a session.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.textMuted)
+                        .padding(24)
                 } else {
-                    LazyVStack(alignment: .leading, spacing: Theme.space2) {
-                        ForEach(sorted) { snap in
-                            sessionRow(snap)
-                        }
+                    ForEach(archon.watchedSessions) { session in
+                        sessionRow(session)
                     }
                 }
             }
             .padding(Theme.space5)
-            .frame(maxWidth: 920, alignment: .leading)
+            .frame(maxWidth: 960, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
     }
 
-    private func sessionRow(_ snap: WatchedSessionSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                StatusDot(color: sessionStatusColor(snap.status), size: 7)
-
-                Text(snap.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-
-                StudioTag(text: snap.status.displayName, foreground: sessionStatusColor(snap.status), background: sessionStatusColor(snap.status).opacity(0.12))
-
-                if snap.source == .maiaCloud {
-                    StudioTag(text: "Cloud", monospaced: true)
+    private func sessionRow(_ s: WatchedSessionSnapshot) -> some View {
+        HStack(spacing: 12) {
+            StatusDot(
+                color: s.status == .running ? Theme.done : (s.status == .waitingApproval || s.status == .failed ? Theme.working : Theme.textMuted),
+                size: 7
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(s.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    Text(s.projectName)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(Theme.textMuted)
+                    if let branch = s.gitBranch, !branch.isEmpty {
+                        Text(branch)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(accent)
+                    }
                 }
-                if snap.lastSenderIsArchon {
-                    StudioTag(text: "Archon acted", foreground: accent, background: accent.opacity(0.12), border: accent.opacity(0.28))
-                }
-
-                Spacer(minLength: 4)
-
-                Button {
-                    app.studioStore.togglePinSession(snap.id)
-                    archon.refreshWatchedSessions()
-                } label: {
-                    Image(systemName: snap.pinned ? "pin.fill" : "pin")
-                        .font(.system(size: 11))
-                        .foregroundStyle(snap.pinned ? accent : Theme.textMuted)
-                }
-                .buttonStyle(.borderless)
-                .help(snap.pinned ? "Unpin thread" : "Pin thread for Archon focus")
-
-                Button("Delegate") {
-                    selectedTab = .chat
-                    archon.delegateSession(snap.id)
+                Text("\(s.status.rawValue) · \(s.modelLabel ?? "Default route")")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            Spacer()
+            if s.workspacePath != nil {
+                Button("Verify") {
+                    archon.verifyWorkspace(sessionID: s.id)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(archon.isRunning || snap.status == .running)
-
-                Button("Open") {
-                    openSessionInStudio(snap.id)
-                }
-                .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+                .disabled(archon.isRunning)
+                .help("Run Mechanical Verification Gate (git + safe build/test check) at Tier 0")
             }
-
-            HStack(spacing: 10) {
-                if !snap.projectName.isEmpty {
-                    Label(snap.projectName, systemImage: "folder")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                if let model = snap.modelLabel, !model.isEmpty {
-                    Text(model)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Theme.textMuted)
-                }
-                Text("\(snap.recentMessages.count) turns · \(relativeTimestamp(snap.updatedAt))")
-                    .font(.system(size: 11, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.textMuted)
+            Button("Delegate") {
+                archon.delegateSession(s.id)
             }
-
-            if let pending = snap.pendingApproval {
-                let guardVerdict = ArchonSafetyGuard.evaluate(
-                    approval: pending,
-                    authority: archon.config.approvalAuthority,
-                    workspacePath: snap.workspacePath
-                )
-                HStack(spacing: 8) {
-                    Image(systemName: !guardVerdict.isBlocked ? "checkmark.shield" : "exclamationmark.shield")
-                        .font(.system(size: 12))
-                        .foregroundStyle(!guardVerdict.isBlocked ? Theme.done : Theme.working)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Pending approval: \(pending.toolName)")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Theme.textPrimary)
-                        Text(pending.summary)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(2)
-                    }
-                    Spacer(minLength: 4)
-                    StudioTag(
-                        text: !guardVerdict.isBlocked ? "Safe for Archon" : "Needs human",
-                        foreground: !guardVerdict.isBlocked ? Theme.done : Theme.working,
-                        background: (!guardVerdict.isBlocked ? Theme.done : Theme.working).opacity(0.12)
-                    )
-                }
-                .padding(8)
-                .background(Theme.raisedBackground, in: RoundedRectangle(cornerRadius: Theme.chipRadius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.chipRadius)
-                        .strokeBorder(Theme.working.opacity(0.35), lineWidth: 0.75)
-                )
-            } else if let err = snap.lastError, !err.isEmpty {
-                Text("Error: \(app.redactedDiagnostic(err))")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.danger)
-                    .lineLimit(2)
-            } else if let excerpt = snap.lastAssistantText, !excerpt.isEmpty {
-                Text(excerpt)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(2)
-            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(archon.isRunning || s.status == .running)
         }
-        .studioCard(padding: Theme.space3)
+        .padding(12)
+        .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.controlRadius)
+                .strokeBorder(Theme.hairline, lineWidth: 0.75)
+        )
     }
 
-    private func sessionStatusColor(_ status: WatchedSessionStatus) -> Color {
-        switch status {
-        case .waitingApproval: Theme.working
-        case .running: Theme.done
-        case .failed: Theme.danger
-        case .paused: Theme.working
-        case .completed: Theme.done
-        case .idle: Theme.textMuted
-        }
-    }
-
-    // MARK: - Helpers
-
-    private func jumpToSessionButton(sessionID: String) -> some View {
-        let title = archon.watchedSessions.first(where: { $0.id == sessionID })?.title ?? "Open coding thread"
-        return Button {
-            openSessionInStudio(sessionID)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.up.right.square")
-                    .font(.system(size: 11))
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(accent)
-            .padding(.horizontal, 8)
+    private func filterChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.system(size: 11, weight: active ? .semibold : .medium))
+            .foregroundStyle(active ? accent : Theme.textSecondary)
+            .padding(.horizontal, 9)
             .padding(.vertical, 4)
-            .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.tagRadius))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.tagRadius)
-                    .strokeBorder(accent.opacity(0.24), lineWidth: 0.75)
-            )
-        }
-        .buttonStyle(.plain)
+            .background(active ? accent.opacity(0.14) : Theme.raisedBackground, in: RoundedRectangle(cornerRadius: 6))
+            .buttonStyle(.plain)
     }
 
-    private func openSessionInStudio(_ sessionID: String) {
-        if app.studioStore.openSessionByID(sessionID) {
-            app.pendingSelection = .codeStudio
-        } else {
-            archon.notice = "That session is no longer in local Code Studio history."
-        }
-    }
-
-    private func formatInterval(_ minutes: Int) -> String {
-        if minutes >= 60 && minutes % 60 == 0 {
-            let h = minutes / 60
-            return h == 1 ? "1h" : "\(h)h"
-        }
-        return "\(minutes)m"
-    }
-
-    private func relativeTimestamp(_ date: Date) -> String {
-        let delta = max(0, Int(Date().timeIntervalSince(date)))
-        if delta < 45 { return "just now" }
-        if delta < 3600 { return "\(delta / 60)m ago" }
-        if delta < 86_400 { return "\(delta / 3600)h ago" }
-        return "\(delta / 86_400)d ago"
-    }
-}
-
-private extension WatchedSessionStatus {
-    var priorityRank: Int {
-        switch self {
-        case .waitingApproval: 0
-        case .running: 1
-        case .failed: 2
-        case .paused: 3
-        case .idle: 4
-        case .completed: 5
-        }
-    }
-
-    var displayName: String {
-        switch self {
-        case .waitingApproval: "Waiting approval"
-        case .running: "Running"
-        case .failed: "Failed"
-        case .paused: "Paused"
-        case .idle: "Idle"
-        case .completed: "Completed"
-        }
-    }
-}
-
-// MARK: - Inline Interactive Proposal Card (Learning Mode Dry-Run)
-
-private struct ArchonProposalCardView: View {
-    let proposal: ArchonProposal
-    let accent: Color
-    let onOpenSession: () -> Void
-    let onApprove: () -> Void
-    let onCorrect: (String, ArchonLessonScope, Bool) -> Void
-    let onSkip: () -> Void
-
-    @ViewState private var showingCorrection = false
-    @ViewState private var correctionDraft = ""
-    @ViewState private var correctionScope: ArchonLessonScope = .general
-    @ViewState private var alsoExecute = true
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.space2) {
-            HStack(spacing: 8) {
-                StudioTag(
-                    text: actionLabel,
-                    foreground: accent,
-                    background: accent.opacity(0.12),
-                    border: accent.opacity(0.28)
-                )
-                Button(proposal.sessionTitle) {
-                    onOpenSession()
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-
-                if !proposal.projectName.isEmpty {
-                    Text("· \(proposal.projectName)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textMuted)
-                }
-                Spacer()
-                statusBadge
-            }
-
-            Text(proposal.reasoning)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textSecondary)
-
-            if let tool = proposal.toolSummary, !tool.isEmpty {
-                Text(tool)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(Theme.textPrimary)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: Theme.tagRadius))
-            }
-
-            if let msg = proposal.proposedMessage, !msg.isEmpty {
-                Text(msg)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Theme.textPrimary)
-                    .textSelection(.enabled)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.raisedBackground, in: RoundedRectangle(cornerRadius: Theme.tagRadius))
-            }
-
-            if proposal.status == .pending {
-                if showingCorrection {
-                    VStack(alignment: .leading, spacing: 8) {
-                        TextField("Teach Archon what to do instead…", text: $correctionDraft, axis: .vertical)
-                            .textFieldStyle(.roundedBorder)
-                            .lineLimit(1...4)
-                        HStack(spacing: 8) {
-                            Picker("Scope", selection: $correctionScope) {
-                                Text("Always").tag(ArchonLessonScope.general)
-                                Text("This project").tag(ArchonLessonScope.project)
-                                Text("This thread").tag(ArchonLessonScope.session)
-                            }
-                            .labelsHidden()
-                            .frame(width: 120)
-
-                            if proposal.actionKind == .sendMessage {
-                                Toggle("Also send now", isOn: $alsoExecute)
-                                    .toggleStyle(.checkbox)
-                                    .font(.system(size: 11.5))
-                            }
-                            Spacer()
-                            Button("Cancel") { showingCorrection = false }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            Button("Save rule") {
-                                onCorrect(correctionDraft, correctionScope, alsoExecute)
-                                showingCorrection = false
-                            }
-                            .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
-                            .disabled(correctionDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-                    .padding(.top, 2)
-                } else {
-                    HStack(spacing: 8) {
-                        Button("Approve & execute") {
-                            onApprove()
-                        }
-                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
-
-                        Button("Correct & teach") {
-                            correctionDraft = proposal.proposedMessage ?? ""
-                            showingCorrection = true
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button("Skip") {
-                            onSkip()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        Spacer()
-                    }
-                    .padding(.top, 2)
-                }
-            } else if let correction = proposal.userCorrection, !correction.isEmpty {
-                Text("Rule saved: \(correction)")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.done)
-            }
-        }
-        .padding(Theme.space3)
-        .background(Theme.windowBackground.opacity(0.65), in: RoundedRectangle(cornerRadius: Theme.controlRadius))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.controlRadius)
-                .strokeBorder(proposal.status == .pending ? accent.opacity(0.32) : Theme.hairline, lineWidth: 1)
-        )
-    }
-
-    private var actionLabel: String {
-        switch proposal.actionKind {
-        case .sendMessage: "Proposed message"
-        case .approveTool: "Proposed approval"
-        case .denyTool: "Proposed denial"
-        case .retry: "Proposed retry"
-        case .leaveForUser: "Needs your decision"
-        }
-    }
-
-    private var statusBadge: some View {
-        let (text, color): (String, Color) = switch proposal.status {
-        case .pending: ("Dry run", Theme.working)
-        case .approved: ("Executed", Theme.done)
-        case .corrected: ("Corrected & learned", accent)
-        case .skipped: ("Skipped", Theme.textMuted)
-        }
-        return StudioTag(text: text, foreground: color, background: color.opacity(0.12))
-    }
-}
-
-// MARK: - Inline History Scan Card
-
-private struct ArchonScanCardView: View {
-    let card: ArchonScanCard
-    let accent: Color
-    let onSave: ([String]) -> Void
-
-    @ViewState private var selectedIDs: Set<String> = []
-    @ViewState private var initialized = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.space2) {
-            HStack {
-                Text(card.scannedSessions > 0 ? "Proposed rules from \(card.scannedSessions) recent threads" : "Starter workflow rules")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Spacer()
-                if card.isSaved {
-                    StudioTag(text: "Saved \(card.keptItemIDs.count) rules", foreground: Theme.done, background: Theme.done.opacity(0.12))
-                }
-            }
-
-            ForEach(card.items) { item in
-                let isSelected = card.isSaved ? card.keptItemIDs.contains(item.id) : selectedIDs.contains(item.id)
-                HStack(alignment: .top, spacing: 8) {
-                    if !card.isSaved {
-                        Toggle("", isOn: Binding(
-                            get: { selectedIDs.contains(item.id) },
-                            set: { checked in
-                                if checked { selectedIDs.insert(item.id) } else { selectedIDs.remove(item.id) }
-                            }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .labelsHidden()
-                        .padding(.top, 2)
-                    } else {
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "minus.circle")
-                            .font(.system(size: 12))
-                            .foregroundStyle(isSelected ? Theme.done : Theme.textMuted)
-                            .padding(.top, 2)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(item.lesson)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Theme.textPrimary)
-                            StudioTag(
-                                text: item.scope == .general ? "Always" : (item.target ?? item.scope.displayName),
-                                foreground: Theme.textMuted
-                            )
-                        }
-                        if !item.observation.isEmpty {
-                            Text(item.observation)
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.textSecondary)
-                        }
-                    }
-                }
-                .padding(.vertical, 3)
-            }
-
-            if !card.isSaved {
-                HStack {
-                    Button("Save selected (\(selectedIDs.count))") {
-                        onSave(card.items.map(\.id).filter { selectedIDs.contains($0) })
-                    }
-                    .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
-                    .disabled(selectedIDs.isEmpty)
-                    Spacer()
-                }
-                .padding(.top, 4)
-            }
-        }
-        .padding(Theme.space3)
-        .background(Theme.windowBackground.opacity(0.65), in: RoundedRectangle(cornerRadius: Theme.controlRadius))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.controlRadius)
-                .strokeBorder(card.isSaved ? Theme.hairline : accent.opacity(0.32), lineWidth: 1)
-        )
-        .onAppear {
-            guard !initialized else { return }
-            initialized = true
-            selectedIDs = Set(card.items.map(\.id))
-        }
+    private func formatCompactCount(_ n: Int) -> String {
+        if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000.0) }
+        if n >= 1_000 { return String(format: "%.1fK", Double(n) / 1_000.0) }
+        return "\(n)"
     }
 }

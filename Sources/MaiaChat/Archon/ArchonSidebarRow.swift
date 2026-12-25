@@ -1,9 +1,7 @@
 import MaiaCore
 import SwiftUI
 
-/// Pinned top-level sidebar entry for Archon — always visible in both Local Studio and Cloud modes.
-/// Displays the original Archon Crest, calm tonal emphasis, live activity digest bars on unread events,
-/// and a hover settings trigger without neon glows or visual noise.
+/// Pinned top-level sidebar entry for MaiaChat's Archon Neuro-Symbolic Policy Kernel.
 struct ArchonSidebarRow: View {
     @Binding var selection: SidebarItem?
     @Environment(AppModel.self) private var app
@@ -18,14 +16,14 @@ struct ArchonSidebarRow: View {
         HStack(spacing: 8) {
             ArchonGlyph(
                 style: archon.config.iconStyle,
-                accent: isSelected ? Color.white : (archon.config.mode == .off ? Theme.textMuted : accent),
+                accent: isSelected ? Color.white : (archon.config.mode == .paused ? Theme.textMuted : accent),
                 size: 16
             )
             .frame(width: 18, height: 18)
 
             Text("Archon")
                 .font(app.studioStore.uiFont(13, weight: .medium))
-                .foregroundStyle(isSelected ? Color.white : (archon.config.mode == .off ? Theme.textSecondary : Theme.textPrimary))
+                .foregroundStyle(isSelected ? Color.white : (archon.config.mode == .paused ? Theme.textSecondary : Theme.textPrimary))
                 .lineLimit(1)
 
             Spacer(minLength: 4)
@@ -43,7 +41,7 @@ struct ArchonSidebarRow: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .help("Archon settings")
+                .help("Archon Policy Kernel settings")
             }
         }
         .padding(.horizontal, 6)
@@ -58,22 +56,16 @@ struct ArchonSidebarRow: View {
             isHovered = hovering
         }
         .contextMenu {
-            Button("Sweep Now") {
+            Button("Inspect Focus Sessions") {
                 selection = .archon
-                archon.sweepNow()
-            }
-            .disabled(archon.isRunning)
-
-            Button("Scan Recent Threads") {
-                selection = .archon
-                archon.scanRecentThreads()
+                archon.inspectFocusNow()
             }
             .disabled(archon.isRunning)
 
             Divider()
 
-            Menu("Mode") {
-                ForEach(ArchonMode.allCases) { mode in
+            Menu("Kernel Mode") {
+                ForEach(ArchonKernelMode.allCases) { mode in
                     Button {
                         archon.setMode(mode)
                     } label: {
@@ -96,19 +88,15 @@ struct ArchonSidebarRow: View {
     }
 
     private var rowBackground: Color {
-        if isSelected {
-            return .clear
-        }
-        if archon.config.mode == .off {
+        if isSelected { return .clear }
+        if archon.config.mode == .paused {
             return isHovered ? Theme.raisedBackground.opacity(0.6) : .clear
         }
         return accent.opacity(isHovered ? 0.10 : 0.05)
     }
 
     private var rowBorder: Color {
-        if isSelected || archon.config.mode == .off {
-            return .clear
-        }
+        if isSelected || archon.config.mode == .paused { return .clear }
         return accent.opacity(0.14)
     }
 
@@ -118,7 +106,16 @@ struct ArchonSidebarRow: View {
             ProgressView()
                 .controlSize(.mini)
                 .scaleEffect(0.75)
-                .help(archon.activityStatus ?? "Archon is sweeping sessions…")
+                .help(archon.activityStatus ?? "Archon Policy Kernel active…")
+        } else if !app.recordingMode && !archon.openPendingDecisions.isEmpty {
+            HStack(spacing: 4) {
+                StatusDot(color: Theme.working, size: 6)
+                Text("\(archon.openPendingDecisions.count)")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? Color.white : Theme.working)
+            }
+            .help("\(archon.openPendingDecisions.count) pending decision(s) waiting for your review")
         } else if !app.recordingMode && archon.unreadDigest.totalCount > 0 {
             digestBarsView
                 .onHover { hovering in
@@ -136,29 +133,24 @@ struct ArchonSidebarRow: View {
                     .foregroundStyle(Theme.working)
             }
             .help("\(archon.waitingApprovalCount) coding session(s) waiting for approval")
-        } else if archon.config.mode == .off {
+        } else if archon.config.mode == .paused {
             Text("Paused")
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(Theme.textMuted)
-        } else if archon.showLearningProgress {
-            Text(archon.learningMeterText)
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(isSelected ? Color.white.opacity(0.92) : Theme.textSecondary)
+        } else {
+            Text(archon.config.mode == .enforced ? "T0" : "Sup")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(isSelected ? Color.white.opacity(0.92) : accent)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background(
-                    isSelected ? Color.white.opacity(0.18) : Theme.raisedBackground.opacity(0.85),
+                    isSelected ? Color.white.opacity(0.18) : accent.opacity(0.12),
                     in: RoundedRectangle(cornerRadius: 4)
                 )
-                .help("Learning mode progress: \(archon.learned.reviewed) of \(archon.config.learningGoal) turns reviewed")
-        } else if archon.config.mode == .autonomous {
-            StatusDot(color: isSelected ? Color.white : accent, size: 6)
-                .help("Archon autonomous mode active")
+                .help("Archon \(archon.config.mode.displayName) · \(archon.enabledPoliciesCount) compiled policy rule(s)")
         }
     }
 
-    /// Signature tactile detail: crisp 2.5px vertical digest bars (accent = Archon acted, muted = needs you).
     private var digestBarsView: some View {
         let digest = archon.unreadDigest
         let actedBars = min(4, digest.actedCount)
@@ -177,19 +169,18 @@ struct ArchonSidebarRow: View {
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 2)
-        .accessibilityLabel("\(digest.actedCount) acted, \(digest.needsYouCount) waiting for you")
     }
 
     private var digestPopoverContent: some View {
         let digest = archon.unreadDigest
         return VStack(alignment: .leading, spacing: 6) {
-            Text("Since you last checked Archon")
+            Text("Recent Archon Receipts")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
             if digest.actedCount > 0 {
                 HStack(spacing: 6) {
                     StatusDot(color: accent, size: 6)
-                    Text("\(digest.actedCount) \(digest.actedCount == 1 ? "action" : "actions") taken")
+                    Text("\(digest.actedCount) automated action(s) · \(archon.stats.tier0RatioPercent)% Tier 0")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.textSecondary)
                 }
@@ -197,7 +188,7 @@ struct ArchonSidebarRow: View {
             if digest.needsYouCount > 0 {
                 HStack(spacing: 6) {
                     StatusDot(color: Theme.working, size: 6)
-                    Text("\(digest.needsYouCount) left for your decision")
+                    Text("\(digest.needsYouCount) escalated for your decision")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.textSecondary)
                 }
@@ -206,11 +197,11 @@ struct ArchonSidebarRow: View {
                 Divider().overlay(Theme.hairline)
                 ForEach(digest.items.prefix(4)) { entry in
                     HStack(spacing: 6) {
-                        Text(entry.kind.displayName)
-                            .font(.system(size: 10, weight: .medium))
+                        Text(entry.tier.compactTag)
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(Theme.textMuted)
-                            .frame(width: 72, alignment: .leading)
-                        Text(entry.sessionTitle)
+                            .frame(width: 58, alignment: .leading)
+                        Text(entry.actionSummary)
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
@@ -219,6 +210,6 @@ struct ArchonSidebarRow: View {
             }
         }
         .padding(10)
-        .frame(width: 250, alignment: .leading)
+        .frame(width: 270, alignment: .leading)
     }
 }
