@@ -221,79 +221,116 @@ struct HuggingFaceDownloaderSheet: View {
         let displayTarget = "~/AI-Models/\(model.format.unifiedStorageSubfolder)/\(model.shortName)"
         let alreadyOnDisk = FileManager.default.fileExists(atPath: targetPath.path)
         let isThisDownloading = isDownloading && activeRepoID == model.id
+        let memoryAdvice = LocalModelMemoryAdvisor.evaluate(
+            repoID: model.id,
+            totalMemoryGB: app.engineStore.memory.totalGB
+        )
 
-        return HStack(alignment: .center, spacing: Theme.space3) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(model.id)
-                        .font(.system(size: 13, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    StudioTag(
-                        text: model.format.rawValue.uppercased(),
-                        foreground: model.format == .mlx ? Theme.accentInk : Theme.textSecondary,
-                        background: model.format == .mlx ? Theme.accentSubtle : Theme.raisedBackground,
-                        monospaced: true
-                    )
-                    if alreadyOnDisk {
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: Theme.space3) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(model.id)
+                            .font(.system(size: 13, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                         StudioTag(
-                            text: "Installed",
-                            foreground: Theme.done,
-                            background: Theme.done.opacity(0.12),
-                            border: Theme.done.opacity(0.3)
+                            text: model.format.rawValue.uppercased(),
+                            foreground: model.format == .mlx ? Theme.accentInk : Theme.textSecondary,
+                            background: model.format == .mlx ? Theme.accentSubtle : Theme.raisedBackground,
+                            monospaced: true
                         )
+                        if alreadyOnDisk {
+                            StudioTag(
+                                text: "Installed",
+                                foreground: Theme.done,
+                                background: Theme.done.opacity(0.12),
+                                border: Theme.done.opacity(0.3)
+                            )
+                        }
+                    }
+
+                    HStack(spacing: Theme.space3) {
+                        Text(displayTarget)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Theme.textMuted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Spacer(minLength: 4)
+
+                        HStack(spacing: 10) {
+                            Label(formatCount(model.downloads), systemImage: "arrow.down.circle")
+                                .font(.system(size: 11, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.textSecondary)
+                            Label(formatCount(model.likes), systemImage: "heart")
+                                .font(.system(size: 11, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.textMuted)
+                        }
                     }
                 }
 
-                HStack(spacing: Theme.space3) {
-                    Text(displayTarget)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Theme.textMuted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 10) {
-                        Label(formatCount(model.downloads), systemImage: "arrow.down.circle")
-                            .font(.system(size: 11, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.textSecondary)
-                        Label(formatCount(model.likes), systemImage: "heart")
-                            .font(.system(size: 11, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.textMuted)
+                HStack(spacing: 6) {
+                    Button {
+                        NSWorkspace.shared.open(model.hubURL)
+                    } label: {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 11.5))
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Open on Hugging Face Hub")
+
+                    Button {
+                        startDownload(repoID: model.id, format: model.format)
+                    } label: {
+                        if isThisDownloading {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.mini)
+                                Text("Downloading…")
+                            }
+                        } else {
+                            Label(alreadyOnDisk ? "Update" : "Download", systemImage: "square.and.arrow.down")
+                        }
+                    }
+                    .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+                    .fixedSize()
+                    .disabled(isDownloading)
                 }
             }
 
-            HStack(spacing: 6) {
-                Button {
-                    NSWorkspace.shared.open(model.hubURL)
-                } label: {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.system(size: 11.5))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Open on Hugging Face Hub")
-
-                Button {
-                    startDownload(repoID: model.id, format: model.format)
-                } label: {
-                    if isThisDownloading {
-                        HStack(spacing: 5) {
-                            ProgressView().controlSize(.mini)
-                            Text("Downloading…")
+            if let advice = memoryAdvice, advice.exceedsLocalMemory {
+                HStack(spacing: 8) {
+                    Image(systemName: "cloud.bolt")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.accentInk)
+                    Text("Too big for local RAM (~\(advice.estimatedRamGB) GB est. vs \(Int(app.engineStore.memory.totalGB.rounded())) GB UMA) → Run on MaiaChat Cloud")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("Run on Cloud") {
+                        if app.signedIn {
+                            app.selectCloudBurstModel(
+                                modelID: advice.suggestedCloudModelID,
+                                displayName: advice.suggestedCloudModelName
+                            )
+                            dismiss()
+                        } else {
+                            NSWorkspace.shared.open(app.cloudTopUpURL(amountUSD: 10))
                         }
-                    } else {
-                        Label(alreadyOnDisk ? "Update" : "Download", systemImage: "square.and.arrow.down")
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Switch Code Studio to \(advice.suggestedCloudModelName) on MaiaChat Cloud Credits")
                 }
-                .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
-                .fixedSize()
-                .disabled(isDownloading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Theme.accentSubtle.opacity(0.45), in: RoundedRectangle(cornerRadius: Theme.chipRadius))
+                .overlay(RoundedRectangle(cornerRadius: Theme.chipRadius).strokeBorder(Theme.hairline))
             }
         }
         .padding(.horizontal, Theme.space4)

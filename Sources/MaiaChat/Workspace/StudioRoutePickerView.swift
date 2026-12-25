@@ -1,3 +1,4 @@
+import AppKit
 import MaiaCore
 import SwiftUI
 
@@ -133,10 +134,15 @@ struct StudioRoutePickerPopover: View {
             }
         }
         .task(id: category) {
-            if category == .cloudProviders && app.openRouterModels.isEmpty {
-                loadingOpenRouter = true
-                await app.loadOpenRouterModels()
-                loadingOpenRouter = false
+            if category == .cloudProviders {
+                if app.signedIn && (app.cloudWallet == nil || app.cloudGatewayModels.isEmpty) {
+                    await app.loadCloudCredits()
+                }
+                if app.openRouterModels.isEmpty {
+                    loadingOpenRouter = true
+                    await app.loadOpenRouterModels()
+                    loadingOpenRouter = false
+                }
             }
         }
     }
@@ -449,6 +455,28 @@ struct StudioRoutePickerPopover: View {
         var buckets: [String: (key: String, items: [(StudioRouteTarget, String, String?)])] = [:]
         var seenOpenRouterIDs = Set<String>()
 
+        // 00. MaiaChat Cloud Credits (shown cleanly only when signed in — zero login wall for Local Studio)
+        if app.signedIn && !app.cloudGatewayModels.isEmpty {
+            let filteredCloud = app.cloudGatewayModels.filter { model in
+                trimmedQuery.isEmpty
+                    || model.id.localizedCaseInsensitiveContains(trimmedQuery)
+                    || model.name.localizedCaseInsensitiveContains(trimmedQuery)
+                    || model.category.rawValue.localizedCaseInsensitiveContains(trimmedQuery)
+                    || "maiachat cloud credits uncensored zdr".contains(trimmedQuery.lowercased())
+            }
+            for model in filteredCloud {
+                let target = StudioRouteTarget.maiaCloudProvider(
+                    providerKey: "maiachat-cloud",
+                    providerName: "MaiaChat Cloud",
+                    modelID: model.id,
+                    displayName: model.name
+                )
+                buckets["MaiaChat Cloud Credits", default: ("maiachat-cloud", [])].items.append(
+                    (target, model.id, model.formattedRateBadge)
+                )
+            }
+        }
+
         // 0. Official Google `gemini-api` CLI (uses configured Google Gemini API key, zero Keychain lock)
         if LocalDirectClient.resolveGeminiAPICLIExecutable() != nil {
             let geminiModels: [(id: String, name: String, badge: String)] = [
@@ -555,6 +583,44 @@ struct StudioRoutePickerPopover: View {
     private var cloudProvidersList: some View {
         let buckets = cloudProviderBuckets
         return VStack(spacing: 0) {
+            if app.signedIn {
+                HStack(spacing: 8) {
+                    Image(systemName: "cloud.bolt")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.accentInk)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
+                            Text("MaiaChat Cloud Credits")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Theme.textPrimary)
+                            if let wallet = app.cloudWallet {
+                                Text(wallet.planDisplayName)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(Theme.textMuted)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Theme.raisedBackground, in: RoundedRectangle(cornerRadius: 4))
+                            }
+                        }
+                        Text(app.cloudWallet?.formattedBalance ?? "Loading balance…")
+                            .font(.system(size: 11, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    Spacer()
+                    Button("Top up $10") {
+                        NSWorkspace.shared.open(app.cloudTopUpURL(amountUSD: 10))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Open https://maiachat.com/pricing?topup=10 to add non-expiring Cloud Credits")
+                }
+                .padding(.horizontal, Theme.space3)
+                .padding(.vertical, 8)
+                .background(Theme.cardBackground)
+                Divider().overlay(Theme.hairline)
+            }
+
             if app.openRouterKeyNeedsUnlock {
                 HStack(spacing: 8) {
                     StatusDot(color: Theme.working, size: 6)
@@ -748,6 +814,7 @@ struct StudioRoutePickerPopover: View {
         Task {
             if app.signedIn {
                 await app.loadModels(refresh: true)
+                await app.loadCloudCredits()
             }
             await app.loadOpenRouterModels(force: true)
             refreshingCloud = false

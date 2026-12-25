@@ -323,6 +323,7 @@ enum StudioRouteTarget: Codable, Hashable, Sendable {
 enum StudioProviderPresentation {
     static func iconName(for providerKey: String) -> String {
         switch providerKey.lowercased() {
+        case "maiachat-cloud": "cloud.bolt"
         case "openrouter": "network"
         case "anthropic": "square.stack.3d.up"
         case "openai": "cube"
@@ -338,6 +339,7 @@ enum StudioProviderPresentation {
 
     static func displayName(for providerKey: String, fallback: String) -> String {
         switch providerKey.lowercased() {
+        case "maiachat-cloud": "MaiaChat Cloud Credits"
         case "openrouter": "OpenRouter"
         case "anthropic": "Anthropic"
         case "openai": "OpenAI"
@@ -352,6 +354,7 @@ enum StudioProviderPresentation {
     }
 
     static let providerPriority: [String] = [
+        "MaiaChat Cloud Credits",
         "OpenRouter",
         "Anthropic",
         "OpenAI",

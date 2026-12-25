@@ -131,6 +131,20 @@ public final class APIClient {
         try await sendRaw("DELETE", path, body: body)
     }
 
+    // MARK: MaiaChat Cloud Credits & ZDR Gateway
+
+    /// Fetches the signed-in user's MaiaChat Cloud Credit wallet (`GET /api/billing/wallet`).
+    public func fetchCloudWallet() async throws -> CloudWalletSummary {
+        let envelope: CloudWalletEnvelope = try await get("/api/billing/wallet", cache: false)
+        return envelope.wallet
+    }
+
+    /// Fetches the MaiaChat Cloud `/api/v1/models` catalog (frontier, open-weight, and uncensored ZDR models).
+    public func fetchCloudGatewayModels() async throws -> [CloudGatewayModel] {
+        let response: CloudGatewayModelsResponse = try await get("/api/v1/models", cache: false)
+        return response.cloudModels
+    }
+
     // MARK: MaiaChat External / Personal API Keys
 
     /// Lists MaiaChat external API keys (`GET /api/external-api-keys`).

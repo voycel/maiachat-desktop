@@ -80,6 +80,8 @@ final class AppModel {
     private(set) var catalog = ModelCatalog()
     private(set) var apiKeys: [APIKeyRecord] = []
     private(set) var externalAPIKeys: [ExternalAPIKeyRecord] = []
+    private(set) var cloudWallet: CloudWalletSummary?
+    private(set) var cloudGatewayModels: [CloudGatewayModel] = []
     private(set) var openRouterModels: [OpenRouterModel] = []
     private(set) var hasStandaloneOpenRouterKey = false
     private(set) var openRouterKeyNeedsUnlock = false
@@ -406,6 +408,7 @@ final class AppModel {
             message = "Can't reach \(api.serverLabel): \(error.localizedDescription)"
         }
         await loadModels(refresh: false)
+        await loadCloudCredits()
         await loadBots()
         await loadConversations()
         await loadRoutines()
@@ -420,6 +423,37 @@ final class AppModel {
         if let models: ModelCatalog = try? await api.get(path, cache: !refresh) {
             catalog = models
         }
+    }
+
+    func loadCloudCredits() async {
+        guard signedIn else {
+            cloudWallet = nil
+            cloudGatewayModels = []
+            return
+        }
+        async let walletTask = try? api.fetchCloudWallet()
+        async let catalogTask = try? api.fetchCloudGatewayModels()
+        let (wallet, models) = await (walletTask, catalogTask)
+        if let wallet {
+            cloudWallet = wallet
+        }
+        if let models {
+            cloudGatewayModels = models.filter(\.isChatCapable)
+        }
+    }
+
+    func cloudTopUpURL(amountUSD: Int = 10) -> URL {
+        CloudWalletSummary.topUpURL(baseURL: api.baseURL, amountUSD: amountUSD)
+    }
+
+    func selectCloudBurstModel(modelID: String, displayName: String) {
+        studioStore.primaryRoute = .maiaCloudProvider(
+            providerKey: "maiachat-cloud",
+            providerName: "MaiaChat Cloud",
+            modelID: modelID,
+            displayName: displayName
+        )
+        pendingSelection = .codeStudio
     }
 
     func loadBots() async {
@@ -1110,6 +1144,8 @@ final class AppModel {
         catalog = ModelCatalog()
         apiKeys = []
         externalAPIKeys = []
+        cloudWallet = nil
+        cloudGatewayModels = []
         providerConnections = ProviderConnectionsPage()
         providerUsage = nil
         pairedDevices = []
