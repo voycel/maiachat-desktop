@@ -1288,15 +1288,18 @@ public actor LocalEngineController {
                 process.standardError = pipe
                 process.standardInput = FileHandle.nullDevice
 
+                let readQueue = DispatchQueue(label: "com.maiachat.install-pipe-read")
                 pipe.fileHandleForReading.readabilityHandler = { handle in
                     let data = handle.availableData
                     guard !data.isEmpty else { return }
-                    let text = String(decoding: data, as: UTF8.self)
-                    for rawLine in text.components(separatedBy: .newlines) where !rawLine.isEmpty {
-                        let clean = LocalEngineScanner.stripANSI(rawLine)
-                        continuation.yield(clean)
-                        Task {
-                            await self.appendLog(EngineLogEntry(engineID: engineID, stream: .stdout, line: clean))
+                    readQueue.async {
+                        let text = String(decoding: data, as: UTF8.self)
+                        for rawLine in text.components(separatedBy: .newlines) where !rawLine.isEmpty {
+                            let clean = LocalEngineScanner.stripANSI(rawLine)
+                            continuation.yield(clean)
+                            Task {
+                                await self.appendLog(EngineLogEntry(engineID: engineID, stream: .stdout, line: clean))
+                            }
                         }
                     }
                 }
@@ -1305,6 +1308,8 @@ public actor LocalEngineController {
                     try process.run()
                     process.waitUntilExit()
                     pipe.fileHandleForReading.readabilityHandler = nil
+                    // Drain any in-flight readabilityHandler chunk before reading tail and yielding final status.
+                    readQueue.sync {}
                     let tail = pipe.fileHandleForReading.readDataToEndOfFile()
                     if !tail.isEmpty {
                         let text = String(decoding: tail, as: UTF8.self)
