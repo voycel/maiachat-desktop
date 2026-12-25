@@ -2227,26 +2227,77 @@ public actor LocalDirectClient {
 
         let stdoutBuffer = OSAllocatedUnfairLock<String>(initialState: "")
         let stderrBuffer = OSAllocatedUnfairLock<String>(initialState: "")
+        let outGroup = DispatchGroup()
+        let errGroup = DispatchGroup()
+        let outFinished = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let errFinished = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let outQueue = DispatchQueue(label: "com.maiachat.cli-stdout")
+
+        outGroup.enter()
+        errGroup.enter()
+
+        let finishOut: @Sendable () -> Void = {
+            let shouldLeave = outFinished.withLock { done -> Bool in
+                guard !done else { return false }
+                done = true
+                return true
+            }
+            if shouldLeave {
+                outGroup.leave()
+            }
+        }
+
+        let finishErr: @Sendable () -> Void = {
+            let shouldLeave = errFinished.withLock { done -> Bool in
+                guard !done else { return false }
+                done = true
+                return true
+            }
+            if shouldLeave {
+                errGroup.leave()
+            }
+        }
 
         outPipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            guard !data.isEmpty else { return }
-            let chunk = String(decoding: data, as: UTF8.self)
-            let lines = stdoutBuffer.withLock { buf -> [String] in
-                buf += chunk
-                let parts = buf.components(separatedBy: "\n")
-                guard parts.count > 1 else { return [] }
-                buf = parts.last ?? ""
-                return Array(parts.dropLast())
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                outQueue.async {
+                    let trailing = stdoutBuffer.withLock { buf -> [String] in
+                        let all = buf
+                        buf = ""
+                        guard !all.isEmpty else { return [] }
+                        return all.components(separatedBy: "\n")
+                    }
+                    for line in trailing where !line.isEmpty {
+                        onStdoutLine(line.hasSuffix("\r") ? String(line.dropLast()) : line)
+                    }
+                    finishOut()
+                }
+                return
             }
-            for line in lines {
-                onStdoutLine(line.hasSuffix("\r") ? String(line.dropLast()) : line)
+            let chunk = String(decoding: data, as: UTF8.self)
+            outQueue.async {
+                let lines = stdoutBuffer.withLock { buf -> [String] in
+                    buf += chunk
+                    let parts = buf.components(separatedBy: "\n")
+                    guard parts.count > 1 else { return [] }
+                    buf = parts.last ?? ""
+                    return Array(parts.dropLast())
+                }
+                for line in lines {
+                    onStdoutLine(line.hasSuffix("\r") ? String(line.dropLast()) : line)
+                }
             }
         }
 
         errPipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            guard !data.isEmpty else { return }
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                finishErr()
+                return
+            }
             let chunk = String(decoding: data, as: UTF8.self)
             stderrBuffer.withLock { buf in
                 if buf.count < 16_384 {
@@ -2259,6 +2310,8 @@ public actor LocalDirectClient {
         defer {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
+            finishOut()
+            finishErr()
             processBox.withLock { $0 = nil }
         }
 
@@ -2269,20 +2322,24 @@ public actor LocalDirectClient {
         try? inPipe.fileHandleForWriting.close()
 
         process.waitUntilExit()
+        // Wait for kernel EOF on both pipes so every in-flight stdout/stderr line finishes before returning.
+        _ = outGroup.wait(timeout: .now() + .seconds(5))
+        _ = errGroup.wait(timeout: .now() + .seconds(2))
         outPipe.fileHandleForReading.readabilityHandler = nil
         errPipe.fileHandleForReading.readabilityHandler = nil
-
-        let tailOut = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let tailText = tailOut.isEmpty ? "" : String(decoding: tailOut, as: UTF8.self)
-        let remainingLines = stdoutBuffer.withLock { buf -> [String] in
-            buf += tailText
-            let all = buf
-            buf = ""
-            guard !all.isEmpty else { return [] }
-            return all.components(separatedBy: "\n")
-        }
-        for line in remainingLines where !line.isEmpty {
-            onStdoutLine(line.hasSuffix("\r") ? String(line.dropLast()) : line)
+        outQueue.sync {
+            let tailOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let tailText = tailOut.isEmpty ? "" : String(decoding: tailOut, as: UTF8.self)
+            let remainingLines = stdoutBuffer.withLock { buf -> [String] in
+                buf += tailText
+                let all = buf
+                buf = ""
+                guard !all.isEmpty else { return [] }
+                return all.components(separatedBy: "\n")
+            }
+            for line in remainingLines where !line.isEmpty {
+                onStdoutLine(line.hasSuffix("\r") ? String(line.dropLast()) : line)
+            }
         }
 
         let tailErr = errPipe.fileHandleForReading.readDataToEndOfFile()
