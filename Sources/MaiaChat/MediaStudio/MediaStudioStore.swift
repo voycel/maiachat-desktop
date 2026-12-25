@@ -54,6 +54,7 @@ import UniformTypeIdentifiers
     var selectedAsset: UUID?
     var error: String?
     var status: String?
+    var copyingModelID: String?
     var scanning = false
     private(set) var hasCompletedInitialScan = false
     var checking = false
@@ -103,6 +104,81 @@ import UniformTypeIdentifiers
 
     func privatePrompt(_ text: String, privacy: PresentationPrivacy) -> Bool {
         privacy.masksPersonalInfo && (privacy.diagnostic(text) != text || remote.client?.containsCredential(text) == true)
+    }
+
+    func useModel(_ model: MediaModelDescriptor) {
+        if model.modality == .image {
+            select(model.id)
+            UserDefaults.standard.set(model.id, forKey: "mediaPickedImage")
+            tab = .images
+        } else {
+            selectVideo(model.id)
+            UserDefaults.standard.set(model.id, forKey: "mediaPickedVideo")
+            tab = .video
+        }
+        showEngines = false
+    }
+
+    func copyModelToInternalSSD(_ model: MediaModelDescriptor) {
+        guard copyingModelID == nil, model.remoteID == nil else { return }
+        let destRoot = model.modality == .video ? standard[1] : standard[0]
+        let sourceURL = model.url
+        let destURL = destRoot.appending(path: sourceURL.lastPathComponent)
+        let neededBytes = max(model.estimatedBytes, 1_000_000_000)
+
+        copyingModelID = model.id
+        status = "Copying \(model.name) to internal SSD…"
+        error = nil
+
+        Task { [weak self] in
+            guard let self else { return }
+            let outcome: Result<URL, Error> = await Task.detached(priority: .utility) {
+                do {
+                    let fm = FileManager.default
+                    try fm.createDirectory(at: destRoot, withIntermediateDirectories: true)
+                    if fm.fileExists(atPath: destURL.path) {
+                        return .success(destURL)
+                    }
+                    let values = try destRoot.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+                    let freeBytes = UInt64(max(0, values.volumeAvailableCapacityForImportantUsage ?? 0))
+                    let headroom: UInt64 = 10 * 1024 * 1024 * 1024
+                    if freeBytes > 0 && freeBytes < neededBytes + headroom {
+                        throw NSError(
+                            domain: "MaiaChatMediaCopy",
+                            code: 1,
+                            userInfo: [
+                                NSLocalizedDescriptionKey:
+                                    "Not enough free space on internal SSD (need ~\(MacMemoryTelemetry.formatBytesGB(neededBytes + headroom)) with 10 GB headroom)."
+                            ]
+                        )
+                    }
+                    try fm.copyItem(at: sourceURL, to: destURL)
+                    return .success(destURL)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            self.copyingModelID = nil
+            switch outcome {
+            case .success(let copiedURL):
+                self.status = "Ready on internal SSD: \(copiedURL.lastPathComponent)"
+                self.scan()
+                await self.waitForScan()
+                if let internalMatch = self.models.first(where: { $0.url.standardizedFileURL == copiedURL.standardizedFileURL }) {
+                    if internalMatch.modality == .video {
+                        self.selectVideo(internalMatch.id)
+                        UserDefaults.standard.set(internalMatch.id, forKey: "mediaPickedVideo")
+                    } else {
+                        self.select(internalMatch.id)
+                        UserDefaults.standard.set(internalMatch.id, forKey: "mediaPickedImage")
+                    }
+                }
+            case .failure(let err):
+                self.status = nil
+                self.error = "Could not copy \(model.name) to internal SSD: \(err.localizedDescription)"
+            }
+        }
     }
 
     func pickModel() {
@@ -192,6 +268,9 @@ import UniformTypeIdentifiers
             if selectedVideo == nil {
                 let last = UserDefaults.standard.string(forKey: "mediaPickedVideo")
                 selectVideo(videos.first { $0.id == last }?.id ?? models.first { $0.modality == .video }?.id ?? "")
+            }
+            if !hasCompletedInitialScan && images.isEmpty && !videos.isEmpty && settings.prompt.isEmpty && !showEngines {
+                tab = .video
             }
             queue.resume(models: models, commands: self.commands)
             hasCompletedInitialScan = true

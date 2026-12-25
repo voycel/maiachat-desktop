@@ -19,6 +19,9 @@ struct SidebarView: View {
     @ViewState private var renameDraft = ""
     @ViewState private var confirmingClearAllChats = false
     @ViewState private var clearingAllChats = false
+    @ViewState private var showAllIdleSessions = false
+    @ViewState private var showAllProjects = false
+    @ViewState private var hoveringSettings = false
 
     var body: some View {
         List(selection: $selection) {
@@ -30,6 +33,8 @@ struct SidebarView: View {
         .task(id: query) { await search() }
         .task {
             await app.studioStore.loadRecentWorkspaces()
+            await app.studioStore.preloadSessionsForArchon()
+            app.reloadPlugins()
         }
         .safeAreaInset(edge: .bottom) { footerBar }
         .sheet(isPresented: $hiring) { HireAgentSheet(selection: $selection) }
@@ -83,9 +88,41 @@ struct SidebarView: View {
     }
 
     @ViewBuilder private var sections: some View {
+        // Primary top actions (Antigravity / Codex / Claude proven hierarchy)
         Section {
+            Button {
+                Task {
+                    await app.studioStore.createNewSession(engineStore: app.engineStore)
+                    if let sid = app.studioStore.activeSessionID {
+                        selection = .session(sid)
+                    } else {
+                        selection = .codeStudio
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.accentInk)
+                        .frame(width: 18)
+                    Text("New Session")
+                        .font(app.studioStore.uiFont(13, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer(minLength: 0)
+                    Text("⌘N")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(Theme.textMuted)
+                }
+                .padding(.vertical, 2)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+
             ArchonSidebarRow(selection: $selection)
                 .tag(SidebarItem.archon)
+
+            pluginsRow
+                .tag(SidebarItem.plugins)
         }
 
         Section("Local Studio") {
@@ -125,6 +162,52 @@ struct SidebarView: View {
             .tag(SidebarItem.computerUse)
         }
 
+        // Antigravity / Codex session lifecycle: Pinned → Active → Idle with blue unread dots
+        let pinned = app.studioStore.pinnedSidebarSessions
+        if !pinned.isEmpty {
+            Section("Pinned") {
+                ForEach(pinned) { session in
+                    studioSessionRow(session, group: .pinned)
+                        .tag(SidebarItem.session(session.id))
+                        .contextMenu { sessionContextMenu(session) }
+                }
+            }
+        }
+
+        let active = app.studioStore.activeSidebarSessions
+        if !active.isEmpty {
+            Section("Active") {
+                ForEach(active) { session in
+                    studioSessionRow(session, group: .active)
+                        .tag(SidebarItem.session(session.id))
+                        .contextMenu { sessionContextMenu(session) }
+                }
+            }
+        }
+
+        let idle = app.studioStore.idleSidebarSessions
+        if !idle.isEmpty {
+            let visibleIdle = showAllIdleSessions ? idle : Array(idle.prefix(10))
+            Section("Idle") {
+                ForEach(visibleIdle) { session in
+                    studioSessionRow(session, group: .idle)
+                        .tag(SidebarItem.session(session.id))
+                        .contextMenu { sessionContextMenu(session) }
+                }
+                if idle.count > 10 {
+                    Button {
+                        showAllIdleSessions.toggle()
+                    } label: {
+                        Text(showAllIdleSessions ? "Show fewer" : "Show all \(idle.count) sessions")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.textMuted)
+                            .padding(.vertical, 2)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+
         Section("Projects") {
             ForEach(app.studioStore.cloudProjects) { project in
                 cloudProjectRow(project)
@@ -153,7 +236,9 @@ struct SidebarView: View {
                     }
             }
 
-            ForEach(app.studioStore.recentWorkspaces) { bookmark in
+            let workspaces = app.studioStore.recentWorkspaces
+            let visibleWorkspaces = showAllProjects ? workspaces : Array(workspaces.prefix(6))
+            ForEach(visibleWorkspaces) { bookmark in
                 projectRow(bookmark)
                     .tag(SidebarItem.project(bookmark.path))
                     .contextMenu {
@@ -161,7 +246,11 @@ struct SidebarView: View {
                             Task {
                                 await app.studioStore.openWorkspace(bookmark.url, syncSession: false)
                                 await app.studioStore.createNewSession(engineStore: app.engineStore)
-                                selection = .project(bookmark.path)
+                                if let sid = app.studioStore.activeSessionID {
+                                    selection = .session(sid)
+                                } else {
+                                    selection = .project(bookmark.path)
+                                }
                             }
                         }
                         Button("Reveal in Finder") {
@@ -178,6 +267,18 @@ struct SidebarView: View {
                             }
                         }
                     }
+            }
+
+            if workspaces.count > 6 {
+                Button {
+                    showAllProjects.toggle()
+                } label: {
+                    Text(showAllProjects ? "Show fewer projects" : "Show all \(workspaces.count) projects")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.textMuted)
+                        .padding(.vertical, 1)
+                }
+                .buttonStyle(.plain)
             }
 
             Button {
@@ -501,14 +602,153 @@ struct SidebarView: View {
         .padding(.vertical, 2)
     }
 
+    private enum SessionSidebarGroup {
+        case pinned, active, idle
+    }
+
+    private var pluginsRow: some View {
+        let enabledCount = app.installedPlugins.count { $0.enabled && $0.trusted }
+        return HStack(spacing: 8) {
+            Image(systemName: "puzzlepiece.extension")
+                .font(.system(size: 14))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 18)
+            Text("Plugins")
+                .font(app.studioStore.uiFont(13, weight: .medium))
+            Spacer()
+            if enabledCount > 0 {
+                Text("\(enabledCount)")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Theme.raisedBackground, in: RoundedRectangle(cornerRadius: 4))
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func studioSessionRow(_ session: LocalSession, group: SessionSidebarGroup) -> some View {
+        let status = app.studioStore.sessionStatus(for: session)
+        let isRunning = status == .running
+        let needsApproval = status == .waitingApproval
+        let showUnreadBlueDot = !app.recordingMode && (session.hasUnread || needsApproval)
+
+        return HStack(spacing: 7) {
+            if group == .pinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.accentInk)
+                    .frame(width: 12)
+            } else if isRunning {
+                StatusDot(color: Theme.done, size: 6)
+                    .frame(width: 12)
+            } else if needsApproval {
+                StatusDot(color: Theme.working, size: 6)
+                    .frame(width: 12)
+            }
+
+            Text(session.title)
+                .font(.system(size: 12.5, weight: showUnreadBlueDot || isRunning ? .medium : .regular))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 4)
+
+            if showUnreadBlueDot {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 7, height: 7)
+                    .help(needsApproval ? "Waiting for tool approval" : "Unread reply")
+            } else if isRunning {
+                Text("Live")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.done)
+            } else {
+                Text(compactRelativeAge(session.updatedAt))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textMuted)
+            }
+        }
+        .padding(.vertical, 2)
+        .help(session.workspacePath.map { "\(session.title) · \(URL(fileURLWithPath: $0).lastPathComponent)" } ?? session.title)
+    }
+
+    @ViewBuilder
+    private func sessionContextMenu(_ session: LocalSession) -> some View {
+        Button(session.pinned ? "Unpin Session" : "Pin Session") {
+            app.studioStore.togglePinSession(session.id)
+        }
+        if session.hasUnread {
+            Button("Mark as Read") {
+                app.studioStore.markSessionRead(session.id)
+            }
+        }
+        if app.studioStore.isSessionActive(session) {
+            Button("Stop Run") {
+                app.studioStore.stopSessionRun(sessionID: session.id)
+            }
+        }
+        Divider()
+        Button("Delete Session", role: .destructive) {
+            let wasSelected = selection == .session(session.id)
+            Task {
+                await app.studioStore.deleteSession(session)
+                if wasSelected {
+                    selection = .codeStudio
+                }
+            }
+        }
+    }
+
+    private func compactRelativeAge(_ date: Date) -> String {
+        let elapsed = max(0, Int(Date().timeIntervalSince(date)))
+        if elapsed < 60 { return "now" }
+        if elapsed < 3_600 { return "\(elapsed / 60)m" }
+        if elapsed < 86_400 { return "\(elapsed / 3_600)h" }
+        let days = elapsed / 86_400
+        if days < 30 { return "\(days)d" }
+        return "\(days / 30)mo"
+    }
+
+    private var settingsFooterRow: some View {
+        Button {
+            app.openSettings(tab: .account)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 18)
+                Text("Settings")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 4)
+                Text("⌘,")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(Theme.textMuted)
+            }
+            .padding(.horizontal, Theme.space3)
+            .padding(.vertical, 7)
+            .background(hoveringSettings ? Theme.raisedBackground : Color.clear)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hoveringSettings = $0 }
+        .help("Open MaiaChat Settings (Account, MaiaChat Cloud, API Keys, Appearance, Local API Server) · ⌘,")
+    }
+
     private var appearanceButton: some View {
         Button {
             app.toggleDarkMode()
         } label: {
             Image(systemName: app.appearance.iconName)
-                .font(.system(size: 12))
+                .font(.system(size: 12.5))
                 .foregroundStyle(Theme.textSecondary)
-                .frame(width: 22, height: 22)
+                .frame(width: 24, height: 24)
         }
         .buttonStyle(.borderless)
         .help("Appearance: \(app.appearance.title) (click to switch · ⌘⇧D)")
@@ -519,7 +759,7 @@ struct SidebarView: View {
             Divider().overlay(Theme.hairline)
             if !app.signedIn {
                 HStack(alignment: .center, spacing: Theme.space2) {
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             StatusDot(color: app.engineStore.liveCount > 0 ? Theme.done : Theme.accent, size: 6)
                             Text("Local Studio")
@@ -539,7 +779,7 @@ struct SidebarView: View {
                         .controlSize(.small)
                 }
                 .padding(.horizontal, Theme.space3)
-                .padding(.vertical, 10)
+                .padding(.vertical, 8)
                 .background(Theme.sidebarBackground)
             } else if app.offline {
                 VStack(alignment: .leading, spacing: 6) {
@@ -550,15 +790,12 @@ struct SidebarView: View {
                         Spacer()
                         appearanceButton
                     }
-                    HStack(spacing: 8) {
-                        Button("Retry") { Task { await app.refresh() } }
-                            .controlSize(.small)
-                        Button("Settings") { app.openSettings(tab: .account) }
-                            .controlSize(.small)
-                    }
+                    Button("Retry") { Task { await app.refresh() } }
+                        .controlSize(.small)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
+                .padding(.horizontal, Theme.space3)
+                .padding(.vertical, 8)
                 .background(Theme.sidebarBackground)
             } else if app.isCustomServer {
                 HStack(spacing: 6) {
@@ -568,37 +805,39 @@ struct SidebarView: View {
                         .lineLimit(1)
                     Spacer()
                     appearanceButton
-                    Button("Settings") { app.openSettings(tab: .account) }
-                        .buttonStyle(.link)
-                        .font(.caption)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, Theme.space3)
                 .padding(.vertical, 8)
                 .background(Theme.sidebarBackground)
             } else {
                 HStack(spacing: 8) {
-                    StatusDot(color: app.engineStore.liveCount > 0 ? Theme.done : Theme.textMuted, size: 6)
-                    Text("\(app.engineStore.memory.compactBadgeText) UMA")
-                        .font(.system(size: 11, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            StatusDot(color: app.engineStore.liveCount > 0 ? Theme.done : Theme.textMuted, size: 6)
+                            Text("\(app.engineStore.memory.compactBadgeText) UMA")
+                                .font(.system(size: 11, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        if let wallet = app.cloudWallet {
+                            Text(wallet.formattedBalance)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.accentInk)
+                                .lineLimit(1)
+                        }
+                    }
                     Spacer()
                     appearanceButton
-                    Button {
-                        app.openSettings(tab: .account)
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Settings")
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, Theme.space3)
                 .padding(.vertical, 8)
                 .background(Theme.sidebarBackground)
             }
+            Divider().overlay(Theme.hairline)
+            settingsFooterRow
+                .background(Theme.sidebarBackground)
         }
     }
 

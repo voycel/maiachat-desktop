@@ -310,19 +310,24 @@ struct CloudAutonomousTaskTests {
         #expect(decoded.executionTarget == nil)
         #expect(decoded.cloudProjectID == nil)
         #expect(decoded.cloudTaskKey == nil)
+        #expect(decoded.pinned == false)
+        #expect(decoded.hasUnread == false)
 
-        // Round-trip via LocalSessionStore with cloud fields populated
+        // Round-trip via LocalSessionStore with cloud + unread/pinned fields populated
         let tmpFile = FileManager.default.temporaryDirectory
             .appending(path: "maia-cloud-sessions-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tmpFile) }
 
         let store = LocalSessionStore(fileURL: tmpFile)
-        let created = try await store.createSession(
+        var created = try await store.createSession(
             title: "Cloud Thread",
             executionTarget: .maiaCloud,
             cloudProjectID: "proj-1",
             cloudTaskKey: "task_abc"
         )
+        created.pinned = true
+        created.hasUnread = true
+        try await store.upsert(created)
         #expect(created.executionTarget == .maiaCloud)
         #expect(created.cloudProjectID == "proj-1")
         #expect(created.cloudTaskKey == "task_abc")
@@ -332,6 +337,8 @@ struct CloudAutonomousTaskTests {
         #expect(fetched?.executionTarget == .maiaCloud)
         #expect(fetched?.cloudProjectID == "proj-1")
         #expect(fetched?.cloudTaskKey == "task_abc")
+        #expect(fetched?.pinned == true)
+        #expect(fetched?.hasUnread == true)
     }
 
     // MARK: - APIClient Cloud Autonomous Endpoints

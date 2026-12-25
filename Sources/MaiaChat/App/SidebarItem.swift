@@ -1,10 +1,12 @@
 /// What the main window's sidebar can show in the detail pane.
 enum SidebarItem: Hashable, Codable {
     case archon
+    case plugins
     case localEngines
     case codeStudio
     case mediaStudio
     case computerUse
+    case session(String)
     case project(String)
     case cloudProject(String)
     case maia

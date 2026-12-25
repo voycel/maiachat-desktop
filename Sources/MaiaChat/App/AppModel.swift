@@ -305,7 +305,7 @@ final class AppModel {
     /// One model per conversation, shared by every window that shows it.
     func chat(for item: SidebarItem, draft: UUID) -> ChatModel? {
         switch item {
-        case .archon, .localEngines, .codeStudio, .mediaStudio, .computerUse, .project, .cloudProject, .harnesses, .routines, .activity:
+        case .archon, .plugins, .localEngines, .codeStudio, .mediaStudio, .computerUse, .session, .project, .cloudProject, .harnesses, .routines, .activity:
             nil
         case .maia: maiaBot.map(chat(bot:)) ?? chat(for: .newChat, draft: draft)
         case .newChat: chat(key: "draft:\(draft)", conversationId: nil, agent: .maia, model: defaultModel())

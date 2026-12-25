@@ -42,7 +42,13 @@ struct MediaEnginesView: View {
                 Divider()
                 title("Discovered models")
                 if store.models.isEmpty { Text("No local media models found").foregroundStyle(Theme.textSecondary) }
-                ForEach(store.models) { model in MediaModelRow(model: model).frame(maxWidth: 540) }
+                ForEach(store.models) { model in
+                    MediaModelRow(model: model, store: store)
+                        .padding(14)
+                        .frame(maxWidth: 680, alignment: .leading)
+                        .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+                }
                 Divider()
                 HStack {
                     title("Model folders")

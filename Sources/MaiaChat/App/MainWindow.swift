@@ -59,7 +59,18 @@ struct MainWindow: View {
         }
         .onChange(of: app.pendingSelection) { applyPending() }
         .onChange(of: selection) { _, next in
+            let showingCodeStudio: Bool = switch next {
+            case .codeStudio, .session, .project, .cloudProject: true
+            default: false
+            }
+            app.studioStore.isCodeStudioVisible = showingCodeStudio
+            if showingCodeStudio, let activeID = app.studioStore.activeSessionID {
+                app.studioStore.markSessionRead(activeID)
+            }
             switch next {
+            case .session(let sessionID):
+                _ = app.studioStore.openSessionByID(sessionID)
+                app.studioStore.markSessionRead(sessionID)
             case .project(let path):
                 if app.studioStore.workspaceURL?.path != path || app.studioStore.executionTarget != .thisMac {
                     Task {
@@ -84,7 +95,7 @@ struct MainWindow: View {
         .onChange(of: app.signedIn) { _, isSignedIn in
             if !isSignedIn && app.localMode {
                 switch selection {
-                case .archon, .localEngines, .codeStudio, .mediaStudio, .computerUse, .project, .cloudProject:
+                case .archon, .plugins, .localEngines, .codeStudio, .mediaStudio, .computerUse, .session, .project, .cloudProject:
                     break
                 default:
                     selection = .localEngines
@@ -97,13 +108,16 @@ struct MainWindow: View {
         switch selection {
         case .archon:
             ArchonWorkspaceView()
+        case .plugins:
+            PluginsSettingsTab()
+                .navigationTitle("Plugins")
         case .localEngines:
             LocalEngineHubView()
         case .mediaStudio:
             MediaStudioView(store: app.mediaStore)
         case .computerUse:
             NOCAWorkspaceView()
-        case .codeStudio, .project, .cloudProject:
+        case .codeStudio, .session, .project, .cloudProject:
             WorkspaceStudioView()
         case .harnesses:
             HarnessView()

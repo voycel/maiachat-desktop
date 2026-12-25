@@ -408,6 +408,7 @@ final class WorkspaceStudioStore {
     // Offline local threads
     var sessions: [LocalSession] = []
     var activeSessionID: String?
+    var isCodeStudioVisible = false
     var messages: [LocalChatMessage] = []
     var draft = ""
 
@@ -2891,6 +2892,7 @@ final class WorkspaceStudioStore {
             snapshotActiveRuntimeToBackground()
         }
         activeSessionID = session.id
+        markSessionRead(session.id)
         if let liveRuntime = sessionRuntimes[session.id], session.executionTarget != .maiaCloud {
             restoreForeground(from: liveRuntime, fallbackMessages: session.messages)
         } else {
@@ -3809,6 +3811,9 @@ final class WorkspaceStudioStore {
         sessionRuntimes[sid]?.lastStoppedAt = Date()
         if activeSessionID == sid {
             pendingApproval = pending
+        }
+        if !sid.isEmpty && (activeSessionID != sid || !isCodeStudioVisible) {
+            markSessionUnread(sid)
         }
         // Notify Archon immediately so Instant Approval Watch evaluates safe workspace tools without waiting for the timer.
         onSessionNeedsArchonCheck?(sid)

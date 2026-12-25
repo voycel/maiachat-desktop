@@ -120,8 +120,26 @@ struct ModelSelector: View {
                     }
                 }
             } else {
-                Text(store.scanning ? "Checking model files…" : "No models found").foregroundStyle(Theme.textSecondary)
-                Button("Manage engines and folders") { store.showEngines = true }
+                let otherChoices = video ? store.images : store.videos
+                let otherReadyCount = otherChoices.count { $0.status == .ready }
+                Text(
+                    store.scanning
+                        ? "Checking model files…"
+                        : (otherReadyCount > 0
+                            ? "No local \(video ? "video" : "image") models found. \(otherReadyCount) \(video ? "image" : "video") \(otherReadyCount == 1 ? "model is" : "models are") ready."
+                            : "No \(video ? "video" : "image") models found")
+                )
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    if otherReadyCount > 0 {
+                        Button(video ? "Switch to Images" : "Switch to Video") {
+                            store.tab = video ? .images : .video
+                        }
+                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .regular))
+                    }
+                    Button("Manage engines and folders") { store.showEngines = true }
+                }
             }
         }
     }

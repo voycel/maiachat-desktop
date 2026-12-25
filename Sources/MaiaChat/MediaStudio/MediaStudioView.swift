@@ -337,15 +337,86 @@ struct MediaStatus: View {
 struct MediaModelRow: View {
     @Environment(AppModel.self) private var app
     let model: MediaModelDescriptor
+    var store: MediaStudioStore? = nil
+
+    private var clean: Bool { app.broadcastCleanMode }
+    private var isCopyingThis: Bool { store?.copyingModelID == model.id }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(model.displayName(privateMode: app.broadcastCleanMode)).lineLimit(2)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(model.displayName(privateMode: clean))
+                    .font(app.studioStore.uiFont(14, weight: .medium))
+                    .lineLimit(2)
+                StudioTag(
+                    text: model.modality == .video ? "Video" : "Image",
+                    foreground: Theme.accentInk,
+                    background: Theme.accentSubtle
+                )
+                if let engine = model.compatibleEngines.first {
+                    StudioTag(
+                        text: engine.rawValue,
+                        foreground: Theme.textSecondary,
+                        background: Theme.raisedBackground
+                    )
+                }
                 Spacer()
                 MediaStatus(model: model)
             }
+            if !clean && model.remoteID == nil {
+                Text(model.url.path)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
             if model.status != .ready { Text(model.detail).foregroundStyle(Theme.textSecondary) }
             ModelFitView(model: model)
+            if let store, model.remoteID == nil {
+                HStack(spacing: 8) {
+                    if model.status == .ready {
+                        Button {
+                            store.useModel(model)
+                        } label: {
+                            Label(
+                                model.modality == .video ? "Use in Video" : "Use in Images",
+                                systemImage: model.modality == .video ? "film" : "photo"
+                            )
+                        }
+                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+                    }
+                    if !clean {
+                        Button("Reveal in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([model.url])
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    if model.externalColdLoad == true && !clean {
+                        if isCopyingThis {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("Copying to Internal SSD…")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                        } else {
+                            Button {
+                                store.copyModelToInternalSSD(model)
+                            } label: {
+                                Label("Copy to Internal SSD", systemImage: "internaldrive")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(store.copyingModelID != nil || store.scanning)
+                            .help("Copy model weights into ~/AI-Models/media/\(model.modality == .video ? "video" : "images") for faster cold loads.")
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 4)
+            }
         }
     }
 }

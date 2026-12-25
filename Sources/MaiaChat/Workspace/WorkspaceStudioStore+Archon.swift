@@ -167,10 +167,24 @@ extension WorkspaceStudioStore {
             pendingApproval = nil
             runTask = nil
         }
-        persistSessionRuntime(sessionID: sessionID, archonSentLast: archonSentLast)
+        let shouldMarkUnread = activeSessionID != sessionID || !isCodeStudioVisible
+        if shouldMarkUnread {
+            if let idx = sessions.firstIndex(where: { $0.id == sessionID }) {
+                sessions[idx].hasUnread = true
+            }
+        }
+        persistSessionRuntime(
+            sessionID: sessionID,
+            archonSentLast: archonSentLast,
+            markUnread: shouldMarkUnread ? true : nil
+        )
     }
 
-    func persistSessionRuntime(sessionID: String, archonSentLast: Bool? = nil) {
+    func persistSessionRuntime(
+        sessionID: String,
+        archonSentLast: Bool? = nil,
+        markUnread: Bool? = nil
+    ) {
         let runtime = sessionRuntimes[sessionID]
         let msgs = runtime?.messages ?? (activeSessionID == sessionID ? messages : nil)
         let routeComp = (runtime?.routeTarget ?? (activeSessionID == sessionID ? primaryRoute : nil))?.persistedComponents
@@ -190,6 +204,9 @@ extension WorkspaceStudioStore {
             if let archonSentLast {
                 updated.lastSenderIsArchon = archonSentLast
             }
+            if let markUnread {
+                updated.hasUnread = markUnread
+            }
             if let routeComp {
                 updated.routeEndpointID = routeComp.endpointID
                 updated.routeProvider = routeComp.provider
@@ -205,10 +222,10 @@ extension WorkspaceStudioStore {
         }
     }
 
-    // MARK: - Pinning & Quick Session Navigation
+    // MARK: - Pinning, Unread State & Sidebar Session Groups
 
-    /// Preloads persisted local coding threads on app startup so Archon can watch and display them
-    /// immediately even before the user visits Code Studio.
+    /// Preloads persisted local coding threads on app startup so Archon and the sidebar
+    /// display Pinned / Active / Idle sessions immediately on launch.
     func preloadSessionsForArchon() async {
         guard sessions.isEmpty else { return }
         let all = await sessionStore.loadAll()
@@ -218,7 +235,64 @@ extension WorkspaceStudioStore {
         }
     }
 
+    func isSessionActive(_ session: LocalSession) -> Bool {
+        let status = sessionStatus(for: session)
+        return status == .running || status == .waitingApproval
+    }
+
+    var pinnedSidebarSessions: [LocalSession] {
+        sessions
+            .filter(\.pinned)
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    var activeSidebarSessions: [LocalSession] {
+        sessions
+            .filter { !$0.pinned && isSessionActive($0) }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    var idleSidebarSessions: [LocalSession] {
+        sessions
+            .filter { session in
+                guard !session.pinned && !isSessionActive(session) else { return false }
+                let hasContent = !session.messages.isEmpty || session.hasUnread
+                let hasCustomTitle = session.title != "New Local Chat" && session.title != "New Coding Thread"
+                return hasContent || hasCustomTitle
+            }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    func markSessionUnread(_ sessionID: String) {
+        if let idx = sessions.firstIndex(where: { $0.id == sessionID }) {
+            sessions[idx].hasUnread = true
+        }
+        Task { [weak self] in
+            guard let self, var target = await self.sessionStore.session(id: sessionID) else { return }
+            guard !target.hasUnread else { return }
+            target.hasUnread = true
+            try? await self.sessionStore.upsert(target)
+        }
+    }
+
+    func markSessionRead(_ sessionID: String) {
+        let needsPersist = sessions.first(where: { $0.id == sessionID })?.hasUnread == true
+        if let idx = sessions.firstIndex(where: { $0.id == sessionID }), sessions[idx].hasUnread {
+            sessions[idx].hasUnread = false
+        }
+        guard needsPersist else { return }
+        Task { [weak self] in
+            guard let self, var target = await self.sessionStore.session(id: sessionID) else { return }
+            guard target.hasUnread else { return }
+            target.hasUnread = false
+            try? await self.sessionStore.upsert(target)
+        }
+    }
+
     func togglePinSession(_ sessionID: String) {
+        if let idx = sessions.firstIndex(where: { $0.id == sessionID }) {
+            sessions[idx].pinned.toggle()
+        }
         Task { [weak self] in
             guard let self, var target = await self.sessionStore.session(id: sessionID) else { return }
             target.pinned.toggle()
