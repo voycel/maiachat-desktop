@@ -28,7 +28,7 @@ Most AI desktop apps are thin Electron wrappers around a single cloud API. MaiaC
 
 ## Cross-Platform Roadmap
 
-- [x] **macOS (v2.2.3)** — Native Swift 6 / SwiftUI app for macOS 15+ (Apple Silicon & Intel)
+- [x] **macOS (v2.3.2)** — Native Swift 6 / SwiftUI app for macOS 15+ (Apple Silicon & Intel)
 - [x] **Remote Windows / Linux GPU Offloading** — Connect a Windows or Linux GPU machine to macOS MaiaChat Desktop today ([setup guide](Docs/remote-gpu-inference.md))
 - [ ] **Windows Desktop App** — Planned next (native local-model hub, Code Studio, Media Studio, and Local API server for Windows/NVIDIA/AMD GPUs)
 - [ ] **Linux Desktop App** — Planned alongside Windows for local CUDA/ROCm/Vulkan workflows
@@ -62,7 +62,7 @@ swift run MaiaChat
 ### Build a Standalone `.app` & Universal `.dmg`
 
 ```bash
-./scripts/build-app.sh 2.2.3 15
+./scripts/build-app.sh 2.3.2 18
 ```
 
 This creates:

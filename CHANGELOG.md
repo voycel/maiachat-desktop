@@ -4,7 +4,7 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.2] - 2026-12-25 (Build 18)
 
 ### Added
 - **Google Colab GPU Integration (`Sources/MaiaCore/Colab/`, `Sources/MaiaChat/Colab/`):**
