@@ -898,6 +898,8 @@ public struct AgentLoopConfiguration: Hashable, Sendable {
     /// Snapshot of currently ready local/remote MaiaChat Media Studio image & video models injected into the
     /// system prompt so even text-only local models know they can call `generate_image` / `generate_video`.
     public var mediaStudioCapabilities: MediaStudioCapabilitySummary?
+    /// Progressive-disclosure summary of enabled & trusted portable plugins (`~/.maiachat/plugins` & workspace).
+    public var pluginCapabilities: PluginCapabilitySummary?
 
     /// Backwards-compatible numeric view of the effective iteration cap (`fixedLimit` or `runawaySafetyCeiling`).
     /// Setting a value `<= 0` switches to `.untilDone`; positive values set `.fixed(n)`.
@@ -924,7 +926,8 @@ public struct AgentLoopConfiguration: Hashable, Sendable {
         allowedWritePaths: Set<String>? = nil,
         computerControlScope: ComputerControlScope = .browserOnly,
         computerUseEnabled: Bool = false,
-        mediaStudioCapabilities: MediaStudioCapabilitySummary? = nil
+        mediaStudioCapabilities: MediaStudioCapabilitySummary? = nil,
+        pluginCapabilities: PluginCapabilitySummary? = nil
     ) {
         self.mode = mode
         self.workspaceURL = workspaceURL
@@ -949,6 +952,7 @@ public struct AgentLoopConfiguration: Hashable, Sendable {
         self.computerControlScope = computerControlScope
         self.computerUseEnabled = computerUseEnabled
         self.mediaStudioCapabilities = mediaStudioCapabilities
+        self.pluginCapabilities = pluginCapabilities
     }
 }
 
@@ -1075,6 +1079,25 @@ public actor LocalAgentLoopRunner {
         case .agent:
             return readOnly + mutating
         }
+    }
+
+    /// Returns built-in tools plus optional progressive-disclosure plugin skill reader when enabled plugins expose skills.
+    public static func tools(
+        for mode: CodingAgentMode,
+        pluginCapabilities: PluginCapabilitySummary?
+    ) -> [LocalToolDefinition] {
+        var result = tools(for: mode)
+        guard mode != .ask, let caps = pluginCapabilities, !caps.skills.isEmpty else {
+            return result
+        }
+        result.append(
+            LocalToolDefinition(
+                name: PluginCapabilitySummary.readSkillToolName,
+                description: "Load the full instructions of an installed plugin SKILL.md on demand by skill name.",
+                parametersJSON: #"{"type":"object","properties":{"name":{"type":"string","description":"Exact skill name listed in INSTALLED PLUGIN SKILLS"}},"required":["name"]}"#
+            )
+        )
+        return result
     }
 
     public static func isMutatingTool(_ name: String) -> Bool {
@@ -1257,7 +1280,7 @@ public actor LocalAgentLoopRunner {
         var conversation = history
         conversation.append(LocalChatMessage(role: .user, content: prompt))
 
-        let availableTools = Self.tools(for: configuration.mode)
+        let availableTools = Self.tools(for: configuration.mode, pluginCapabilities: configuration.pluginCapabilities)
         let systemPrompt = Self.buildSystemPrompt(configuration: configuration, prompt: prompt)
         var activeEndpoint = (configuration.mode == .plan && configuration.routing.useCloudForPlanning)
             ? (configuration.routing.escalationCloud ?? configuration.routing.primaryLocal)
@@ -1625,7 +1648,7 @@ public actor LocalAgentLoopRunner {
             summary: "Planning architecture & coder instructions"
         ))
 
-        let planTools = Self.tools(for: .plan)
+        let planTools = Self.tools(for: .plan, pluginCapabilities: configuration.pluginCapabilities)
         var planSystemPrompt = """
         You are the Technical Orchestrator for workspace \(configuration.workspaceURL.path).
         Inspect ONLY the minimum files needed inside \(configuration.workspaceURL.path) (at most 3 read turns).
@@ -1820,7 +1843,7 @@ public actor LocalAgentLoopRunner {
         If anything is missing, broken, or below quality bar, start with `REVISE:` followed by exact surgical fix instructions for the Coder (do not write the files yourself).
         """
 
-        let coderTools = Self.tools(for: .agent)
+        let coderTools = Self.tools(for: .agent, pluginCapabilities: configuration.pluginCapabilities)
         var coderMessages = history
         var currentInstructions = orchestratorBrief
         var lastReviewText = ""
@@ -2690,7 +2713,8 @@ public actor LocalAgentLoopRunner {
                 computerControlScope: configuration.computerControlScope,
                 userConfirmedSensitive: userConfirmedSensitive,
                 mediaToolHandler: mediaToolHandler,
-                mediaCapabilities: configuration.mediaStudioCapabilities
+                mediaCapabilities: configuration.mediaStudioCapabilities,
+                pluginCapabilities: configuration.pluginCapabilities
             )
         } else {
             (output, rawIsError) = ("Tool execution denied by user.", true)
@@ -2843,7 +2867,8 @@ public actor LocalAgentLoopRunner {
         computerControlScope: ComputerControlScope = .browserOnly,
         userConfirmedSensitive: Bool = false,
         mediaToolHandler: MediaStudioToolHandler? = nil,
-        mediaCapabilities: MediaStudioCapabilitySummary? = nil
+        mediaCapabilities: MediaStudioCapabilitySummary? = nil,
+        pluginCapabilities: PluginCapabilitySummary? = nil
     ) async -> (output: String, isError: Bool) {
         let args = call.decodedArguments()
         switch call.name {
@@ -3006,6 +3031,25 @@ public actor LocalAgentLoopRunner {
                 workspaceURL: workspaceURL,
                 allowedWritePaths: allowedWritePaths
             )
+
+        case PluginCapabilitySummary.readSkillToolName:
+            guard let skillName = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !skillName.isEmpty else {
+                return ("Missing required argument: name", true)
+            }
+            guard let skill = pluginCapabilities?.skills.first(where: {
+                $0.name.caseInsensitiveCompare(skillName) == .orderedSame
+                    || $0.id.caseInsensitiveCompare(skillName) == .orderedSame
+            }) else {
+                return ("Plugin skill '\(skillName)' is not installed or not enabled.", true)
+            }
+            do {
+                let raw = try String(contentsOfFile: skill.filePath, encoding: .utf8)
+                let parsed = PluginManager.parseFrontmatterMarkdown(raw)
+                return (String((parsed.body.isEmpty ? raw : parsed.body).prefix(24_000)), false)
+            } catch {
+                return ("Failed to read plugin skill '\(skillName)': \(error.localizedDescription)", true)
+            }
 
         case MediaStudioToolBridge.listModelsToolName:
             return await MediaStudioToolBridge.executeListModels(
@@ -3473,9 +3517,11 @@ public actor LocalAgentLoopRunner {
             forCLITransport: configuration.routing.primaryLocal.isCLITransport,
             isAskMode: configuration.mode == .ask
         )
+        let pluginBlock = configuration.pluginCapabilities?.systemPromptBlock()
         if let custom = configuration.systemPrompt, !custom.isEmpty {
             var out = custom
             if let mediaBlock, !mediaBlock.isEmpty { out += "\n\n" + mediaBlock }
+            if let pluginBlock, !pluginBlock.isEmpty { out += "\n\n" + pluginBlock }
             if wants3D { out += "\n\n" + sculta3DVerificationProtocol }
             if wantsComputerUse && configuration.mode == .agent { out += "\n\n" + computerUseProtocol }
             return out
@@ -3495,6 +3541,9 @@ public actor LocalAgentLoopRunner {
         }
         if let mediaBlock, !mediaBlock.isEmpty {
             base += "\n\n" + mediaBlock
+        }
+        if let pluginBlock, !pluginBlock.isEmpty {
+            base += "\n\n" + pluginBlock
         }
         if wants3D && configuration.mode != .ask {
             base += "\n\n" + sculta3DVerificationProtocol
@@ -3524,6 +3573,8 @@ public actor LocalAgentLoopRunner {
             let action = (args["action"] as? String) ?? "eval"
             let path = (args["path"] as? String).flatMap { $0.isEmpty ? nil : " \($0)" } ?? ""
             return "sculta_3d \(action)\(path)"
+        case PluginCapabilitySummary.readSkillToolName:
+            return "read_plugin_skill: \(args["name"] as? String ?? "?")"
         case MediaStudioToolBridge.listModelsToolName:
             let mod = (args["modality"] as? String).flatMap { $0.isEmpty || $0 == "all" ? nil : " (\($0))" } ?? ""
             return "list_media_models\(mod)"

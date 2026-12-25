@@ -929,6 +929,7 @@ final class WorkspaceStudioStore {
         }()
 
         let mediaBridge = await prepareMediaStudioBridge(app: app)
+        let pluginCaps = app.pluginManager.activeCapabilities(workspaceURL: workspace)
 
         let config = AgentLoopConfiguration(
             mode: .agent,
@@ -940,7 +941,8 @@ final class WorkspaceStudioStore {
             localThinkingEffort: localThinkingEffort,
             activeContextLimitTokens: activeContextLimitTokens,
             computerControlScope: computerControlScope,
-            mediaStudioCapabilities: mediaBridge.summary
+            mediaStudioCapabilities: mediaBridge.summary,
+            pluginCapabilities: pluginCaps.isEmpty ? nil : pluginCaps
         )
 
         let allowComputer = task.allowComputerControl
@@ -3232,6 +3234,8 @@ final class WorkspaceStudioStore {
         }
 
         let rootURL = workspaceURL ?? WorkspaceManager.defaultProjectsParentURL
+        let expandedSlash = app.pluginManager.expandSlashCommand(prompt, workspaceURL: workspaceURL)
+        let effectivePrompt = expandedSlash?.expandedPrompt ?? prompt
         lastSubmittedPrompt = prompt
         syncActiveContextLimit(from: app.engineStore)
         draft = ""
@@ -3239,7 +3243,7 @@ final class WorkspaceStudioStore {
         isQuotaErrorBanner = false
         verificationNote = nil
         escalationNote = nil
-        runStatusNotice = nil
+        runStatusNotice = expandedSlash.map { "Running plugin command \($0.command.trigger) (\($0.command.pluginID))" }
         pausedRunNotice = nil
         streamingText = ""
         streamingReasoning = ""
@@ -3439,6 +3443,7 @@ final class WorkspaceStudioStore {
                         maxReviewRounds: capturedMaxReviewRounds
                     )
 
+                    let pluginCaps = app.pluginManager.activeCapabilities(workspaceURL: rootURL)
                     let config = AgentLoopConfiguration(
                         mode: capturedMode,
                         workspaceURL: rootURL,
@@ -3451,12 +3456,13 @@ final class WorkspaceStudioStore {
                         activeContextLimitTokens: capturedContextLimit,
                         computerControlScope: capturedComputerScope,
                         computerUseEnabled: capturedComputerUseEnabled,
-                        mediaStudioCapabilities: mediaBridge.summary
+                        mediaStudioCapabilities: mediaBridge.summary,
+                        pluginCapabilities: pluginCaps.isEmpty ? nil : pluginCaps
                     )
 
                     let loopRunner = LocalAgentLoopRunner(client: self.directClient)
                     let stream = await loopRunner.run(
-                        prompt: prompt,
+                        prompt: effectivePrompt,
                         history: effectiveHistory,
                         configuration: config,
                         approveTool: { [weak self] request in
@@ -3469,6 +3475,9 @@ final class WorkspaceStudioStore {
                     for await event in stream {
                         if Task.isCancelled { break }
                         self.handleAgentEvent(event, forSessionID: targetSessionID)
+                    }
+                    if case .maiaCloudProvider(let key, _, _, _) = activePrimaryTarget, key == "maiachat-cloud" {
+                        await app.loadCloudCredits()
                     }
                 }
             } catch {

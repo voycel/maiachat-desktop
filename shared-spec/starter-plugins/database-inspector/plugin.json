@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "database-inspector",
+  "name": "Database Schema Inspector",
+  "version": "1.0.0",
+  "description": "Read-only PostgreSQL/SQLite schema review, migration safety audit, and EXPLAIN ANALYZE guidance.",
+  "author": "MaiaChat",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/voycel/maiachat-desktop",
+  "capabilities": {
+    "skills": ["skills/*/SKILL.md"],
+    "commands": ["commands/*.md"]
+  },
+  "permissions": {
+    "filesystem": "workspace-only",
+    "network": false,
+    "shell": false
+  }
+}

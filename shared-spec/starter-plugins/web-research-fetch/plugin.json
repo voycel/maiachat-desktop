@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "web-research-fetch",
+  "name": "Web Research & Synthesis",
+  "version": "1.0.0",
+  "description": "Primary-source technical research workflow with citation verification and /research slash command.",
+  "author": "MaiaChat",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/voycel/maiachat-desktop",
+  "capabilities": {
+    "skills": ["skills/*/SKILL.md"],
+    "commands": ["commands/*.md"]
+  },
+  "permissions": {
+    "filesystem": "none",
+    "network": true,
+    "shell": false
+  }
+}

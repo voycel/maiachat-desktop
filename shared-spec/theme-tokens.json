@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "name": "Studio Graphite",
+  "fonts": {
+    "sans": "Manrope, -apple-system, BlinkMacSystemFont, sans-serif",
+    "mono": "Geist Mono, SF Mono, JetBrains Mono, monospace"
+  },
+  "dark": {
+    "windowBackground": "#121316",
+    "sidebarBackground": "#0F1013",
+    "cardBackground": "#181A1F",
+    "raisedBackground": "#22252C",
+    "codeBackground": "#14161A",
+    "hairline": "#2B2E36",
+    "textPrimary": "#EDEDED",
+    "textSecondary": "#A1A1A6",
+    "textMuted": "#85858B",
+    "accent": "#3565C8",
+    "accentInk": "#7EA3F2",
+    "accentSubtle": "#1E2E4D",
+    "done": "#4CC38A",
+    "working": "#E5A94C",
+    "danger": "#E5484D"
+  },
+  "light": {
+    "windowBackground": "#F5F7FB",
+    "sidebarBackground": "#EEF1F6",
+    "cardBackground": "#FFFFFF",
+    "raisedBackground": "#EEF1F6",
+    "codeBackground": "#F6F7F9",
+    "hairline": "#DFE4EC",
+    "textPrimary": "#0F1728",
+    "textSecondary": "#505A6E",
+    "textMuted": "#626B7F",
+    "accent": "#2050A8",
+    "accentInk": "#2050A8",
+    "accentSubtle": "#E8EEF8",
+    "done": "#1C7A4A",
+    "working": "#8A5A00",
+    "danger": "#B3261E"
+  }
+}

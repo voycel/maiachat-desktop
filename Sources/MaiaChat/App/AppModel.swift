@@ -117,6 +117,9 @@ final class AppModel {
     let archonStore = ArchonStore()
     /// Manages native macOS Computer Control powered by NVIDIA NOCA (`127.0.0.1:18800/18801`).
     let nocaStore = NOCAStore()
+    /// Manages portable plugins (`~/.maiachat/plugins/` & workspace `.maiachat/plugins/`).
+    let pluginManager = PluginManager()
+    private(set) var installedPlugins: [InstalledPlugin] = []
     @ObservationIgnored lazy var mediaStore = MediaStudioStore(engines: engineStore, studio: studioStore)
 
     @ObservationIgnored lazy var localAPI: LocalAPIServer? = {
@@ -172,6 +175,7 @@ final class AppModel {
         Task { [weak self] in
             guard let self else { return }
             await self.studioStore.loadRecentWorkspaces()
+            self.reloadPlugins()
             await self.bridge.scan(autoStartIfPaired: self.signedIn)
         }
         if signedIn { start() }
@@ -454,6 +458,14 @@ final class AppModel {
             displayName: displayName
         )
         pendingSelection = .codeStudio
+    }
+
+    func reloadPlugins() {
+        installedPlugins = pluginManager.listInstalledPlugins(workspaceURL: studioStore.workspaceURL)
+    }
+
+    var activePluginCapabilities: PluginCapabilitySummary {
+        pluginManager.activeCapabilities(workspaceURL: studioStore.workspaceURL)
     }
 
     func loadBots() async {

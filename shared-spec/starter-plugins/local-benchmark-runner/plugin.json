@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "local-benchmark-runner",
+  "name": "Local LLM Benchmark Runner",
+  "version": "1.0.0",
+  "description": "Repeatable tok/s, TTFT, and unified memory / VRAM benchmark protocol for local inference engines.",
+  "author": "MaiaChat",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/voycel/maiachat-desktop",
+  "capabilities": {
+    "skills": ["skills/*/SKILL.md"],
+    "commands": ["commands/*.md"]
+  },
+  "permissions": {
+    "filesystem": "workspace-only",
+    "network": true,
+    "shell": true
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "catalogVersion": "2026.12.25",
+  "plugins": [
+    {
+      "id": "git-pr-reviewer",
+      "name": "Git & PR Reviewer",
+      "version": "1.0.0",
+      "description": "Structured diff review, regression spotting, commit hygiene checks, and /review-pr slash command.",
+      "author": "MaiaChat",
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/voycel/maiachat-desktop",
+      "bundledPath": "shared-spec/starter-plugins/git-pr-reviewer",
+      "permissions": { "filesystem": "read-only", "network": false, "shell": false },
+      "skills": ["pr-review"],
+      "commands": ["/review-pr", "/commit-audit"]
+    },
+    {
+      "id": "web-research-fetch",
+      "name": "Web Research & Synthesis",
+      "version": "1.0.0",
+      "description": "Primary-source technical research workflow with citation verification and /research slash command.",
+      "author": "MaiaChat",
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/voycel/maiachat-desktop",
+      "bundledPath": "shared-spec/starter-plugins/web-research-fetch",
+      "permissions": { "filesystem": "none", "network": true, "shell": false },
+      "skills": ["web-research"],
+      "commands": ["/research"]
+    },
+    {
+      "id": "database-inspector",
+      "name": "Database Schema Inspector",
+      "version": "1.0.0",
+      "description": "Read-only PostgreSQL/SQLite schema review, migration safety audit, and EXPLAIN ANALYZE guidance.",
+      "author": "MaiaChat",
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/voycel/maiachat-desktop",
+      "bundledPath": "shared-spec/starter-plugins/database-inspector",
+      "permissions": { "filesystem": "workspace-only", "network": false, "shell": false },
+      "skills": ["sql-inspector"],
+      "commands": ["/explain-query", "/schema-audit"]
+    },
+    {
+      "id": "security-audit",
+      "name": "Security & Secrets Auditor",
+      "version": "1.0.0",
+      "description": "OWASP Top 10 static audit, auth/SSRF/injection checks, and credential-leak verification.",
+      "author": "MaiaChat",
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/voycel/maiachat-desktop",
+      "bundledPath": "shared-spec/starter-plugins/security-audit",
+      "permissions": { "filesystem": "read-only", "network": false, "shell": false },
+      "skills": ["security-audit"],
+      "commands": ["/security-scan"]
+    },
+    {
+      "id": "local-benchmark-runner",
+      "name": "Local LLM Benchmark Runner",
+      "version": "1.0.0",
+      "description": "Repeatable tok/s, TTFT, and unified memory / VRAM benchmark protocol for local inference engines.",
+      "author": "MaiaChat",
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/voycel/maiachat-desktop",
+      "bundledPath": "shared-spec/starter-plugins/local-benchmark-runner",
+      "permissions": { "filesystem": "workspace-only", "network": true, "shell": true },
+      "skills": ["local-benchmark"],
+      "commands": ["/bench-local"]
+    }
+  ]
+}

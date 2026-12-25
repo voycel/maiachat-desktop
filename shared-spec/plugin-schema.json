@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maiachat.com/schemas/plugin-v1.schema.json",
+  "title": "MaiaChat Portable Plugin Manifest (v1)",
+  "type": "object",
+  "required": ["schemaVersion", "id", "name", "version", "description", "capabilities", "permissions"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$" },
+    "description": { "type": "string", "minLength": 1, "maxLength": 400 },
+    "author": { "type": "string", "maxLength": 120 },
+    "license": { "type": "string", "maxLength": 64 },
+    "homepage": { "type": "string", "format": "uri" },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "skills": { "type": "array", "items": { "type": "string" } },
+        "mcpServers": { "type": "string" },
+        "commands": { "type": "array", "items": { "type": "string" } },
+        "hooks": { "type": "string" },
+        "themes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "required": ["filesystem", "network", "shell"],
+      "additionalProperties": false,
+      "properties": {
+        "filesystem": { "type": "string", "enum": ["none", "read-only", "workspace-only", "full"] },
+        "network": { "type": "boolean" },
+        "shell": { "type": "boolean" }
+      }
+    }
+  }
+}

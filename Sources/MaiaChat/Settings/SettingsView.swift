@@ -12,6 +12,7 @@ struct SettingsView: View {
     private static let tabs: [(tab: SettingsTab, label: String, icon: String)] = [
         (.account, "Account", "person.circle"),
         (.appearance, "Appearance", "paintbrush"),
+        (.plugins, "Plugins", "puzzlepiece.extension"),
         (.apiKeys, "API Keys", "key.fill"),
         (.localAPI, "Local API Server", "network"),
         (.remoteGPU, "Remote GPU", "server.rack"),
@@ -32,6 +33,8 @@ struct SettingsView: View {
                     accountTab
                 case .appearance:
                     AppearanceSettingsTab()
+                case .plugins:
+                    PluginsSettingsTab()
                 case .apiKeys:
                     APIKeysSettingsTab()
                 case .localAPI:
@@ -54,7 +57,7 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(palette.windowBackground)
-        .frame(width: 840, height: 660)
+        .frame(width: 920, height: 660)
         .sheet(isPresented: $app.presentingSettingsSignIn) {
             SignInView(isSheet: true)
                 .environment(app)
@@ -139,6 +142,41 @@ struct SettingsView: View {
                             app.presentingSettingsSignIn = true
                         }
                         .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+                    }
+                }
+            }
+
+            if app.signedIn {
+                Section("MaiaChat Cloud Credits") {
+                    if let wallet = app.cloudWallet {
+                        LabeledContent("Plan", value: "\(wallet.planDisplayName) (\(wallet.planStatus))")
+                        LabeledContent("Available balance", value: wallet.formattedBalance)
+                        LabeledContent(
+                            "Zero-refusal ZDR models",
+                            value: wallet.uncensoredUnlocked ? "Unlocked" : (wallet.uncensoredPaidEligible ? "Confirm 18+ policy on web" : "Requires $10+ credit top-up")
+                        )
+                    } else {
+                        Text("Loading credit balance…")
+                            .font(.callout)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    HStack(spacing: Theme.space2) {
+                        Button("Top up $10 Credits") {
+                            NSWorkspace.shared.open(app.cloudTopUpURL(amountUSD: 10))
+                        }
+                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+                        Button("Manage Billing & Keys") {
+                            if let url = URL(string: "/settings/billing", relativeTo: app.api.baseURL)?.absoluteURL {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Spacer()
+                        Button("Refresh Balance") {
+                            Task { await app.loadCloudCredits() }
+                        }
+                        .controlSize(.small)
                     }
                 }
             }

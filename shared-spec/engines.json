@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "engines": [
+    {
+      "id": "omlx",
+      "name": "oMLX",
+      "category": "llm",
+      "platforms": ["macos"],
+      "defaultPort": 8000,
+      "healthPath": "/v1/models",
+      "apiDialect": "openai",
+      "description": "High-throughput Apple Silicon MLX server with KV-cache quantization and residency telemetry."
+    },
+    {
+      "id": "mlx-lm",
+      "name": "MLX-LM Server",
+      "category": "llm",
+      "platforms": ["macos"],
+      "defaultPort": 8080,
+      "healthPath": "/v1/models",
+      "apiDialect": "openai",
+      "description": "Official Apple MLX local OpenAI-compatible inference server."
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "category": "llm",
+      "platforms": ["macos", "windows", "linux"],
+      "defaultPort": 11434,
+      "healthPath": "/api/tags",
+      "apiDialect": "openai",
+      "description": "Cross-platform local GGUF/MLX model runner with zero-config pulls."
+    },
+    {
+      "id": "lmstudio",
+      "name": "LM Studio",
+      "category": "llm",
+      "platforms": ["macos", "windows", "linux"],
+      "defaultPort": 1234,
+      "healthPath": "/v1/models",
+      "apiDialect": "openai",
+      "description": "GUI + headless CLI local runtime with CUDA, Vulkan, ROCm, and MLX backends."
+    },
+    {
+      "id": "llama-cpp",
+      "name": "llama.cpp (llama-server)",
+      "category": "llm",
+      "platforms": ["macos", "windows", "linux"],
+      "defaultPort": 8081,
+      "healthPath": "/v1/models",
+      "apiDialect": "openai",
+      "description": "Direct C++ GGUF server supporting CUDA, Vulkan, ROCm, Metal, and mmproj vision."
+    },
+    {
+      "id": "vllm",
+      "name": "vLLM",
+      "category": "llm",
+      "platforms": ["linux", "windows", "macos"],
+      "defaultPort": 8001,
+      "healthPath": "/v1/models",
+      "apiDialect": "openai",
+      "description": "Production paged-attention GPU server for NVIDIA CUDA & AMD ROCm."
+    },
+    {
+      "id": "koboldcpp",
+      "name": "KoboldCpp",
+      "category": "llm",
+      "platforms": ["windows", "linux", "macos"],
+      "defaultPort": 5001,
+      "healthPath": "/v1/models",
+      "apiDialect": "openai",
+      "description": "Single-binary GGUF runner with CUDA, Vulkan, and ROCm acceleration."
+    },
+    {
+      "id": "unsloth",
+      "name": "Unsloth Studio",
+      "category": "llm",
+      "platforms": ["linux", "windows", "macos"],
+      "defaultPort": 8888,
+      "healthPath": "/v1/models",
+      "apiDialect": "openai",
+      "description": "Dynamic-quant local inference & fine-tuning runtime."
+    },
+    {
+      "id": "comfyui",
+      "name": "ComfyUI",
+      "category": "media",
+      "platforms": ["macos", "windows", "linux"],
+      "defaultPort": 8188,
+      "healthPath": "/system_stats",
+      "apiDialect": "comfyui",
+      "description": "Node-based local image & video generation engine (FLUX, Wan, LTX)."
+    },
+    {
+      "id": "stable-diffusion-cpp",
+      "name": "stable-diffusion.cpp",
+      "category": "media",
+      "platforms": ["windows", "linux", "macos"],
+      "defaultPort": 8190,
+      "healthPath": "/health",
+      "apiDialect": "sd-cpp",
+      "description": "Lightweight C++ CUDA/Vulkan/Metal image generator with minimal RAM footprint."
+    }
+  ]
+}

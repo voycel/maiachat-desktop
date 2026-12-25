@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "git-pr-reviewer",
+  "name": "Git & PR Reviewer",
+  "version": "1.0.0",
+  "description": "Structured diff review, regression spotting, commit hygiene checks, and /review-pr slash command.",
+  "author": "MaiaChat",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/voycel/maiachat-desktop",
+  "capabilities": {
+    "skills": ["skills/*/SKILL.md"],
+    "commands": ["commands/*.md"]
+  },
+  "permissions": {
+    "filesystem": "read-only",
+    "network": false,
+    "shell": false
+  }
+}

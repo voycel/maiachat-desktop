@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "presets": [
+    {
+      "id": "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit",
+      "name": "Qwen 2.5 Coder 7B (4-bit)",
+      "format": "mlx",
+      "estimatedRamGb": 6,
+      "recommendedUse": "Fast local autocomplete and small edits on 16 GB+ machines."
+    },
+    {
+      "id": "bartowski/Qwen2.5-Coder-14B-Instruct-GGUF",
+      "name": "Qwen 2.5 Coder 14B (Q4_K_M GGUF)",
+      "format": "gguf",
+      "estimatedRamGb": 11,
+      "recommendedUse": "Strong RTX 3060/4070/4080 & 24 GB Mac local coding daily driver."
+    },
+    {
+      "id": "mlx-community/Qwen3.5-35B-A3B-4bit",
+      "name": "Qwen 3.5 35B-A3B MoE (4-bit)",
+      "format": "mlx",
+      "estimatedRamGb": 22,
+      "recommendedUse": "High-speed MoE agent loops on 32 GB+ unified memory."
+    },
+    {
+      "id": "bartowski/Llama-3.3-70B-Instruct-GGUF",
+      "name": "Llama 3.3 70B Instruct (GGUF)",
+      "format": "gguf",
+      "estimatedRamGb": 44,
+      "recommendedUse": "Heavy local reasoning on 64 GB+ UMA or dual 24 GB GPUs."
+    },
+    {
+      "id": "mlx-community/DeepSeek-V3-671B-4bit",
+      "name": "DeepSeek V3 671B (4-bit)",
+      "format": "mlx",
+      "estimatedRamGb": 410,
+      "recommendedUse": "512 GB Mac Studio or burst via MaiaChat Cloud Credits.",
+      "cloudBurstModelId": "maiachat/deepseek-v4.1-flash"
+    },
+    {
+      "id": "community/Qwen-405B-abliterated-4bit",
+      "name": "Qwen 405B Abliterated (4-bit)",
+      "format": "gguf",
+      "estimatedRamGb": 260,
+      "recommendedUse": "Zero-refusal heavy security research — burst via MaiaChat Cloud ZDR when local VRAM is smaller.",
+      "cloudBurstModelId": "maiachat/deepseek-v4.1-flash-unrestricted"
+    }
+  ]
+}

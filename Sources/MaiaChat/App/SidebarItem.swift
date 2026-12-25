@@ -22,6 +22,7 @@ enum SidebarItem: Hashable, Codable {
 enum SettingsTab: String, Hashable, CaseIterable, Identifiable {
     case account = "Account"
     case appearance = "Appearance"
+    case plugins = "Plugins"
     case apiKeys = "API Keys"
     case remoteGPU = "Remote GPU"
     case localAPI = "Local API Server"
