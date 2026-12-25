@@ -347,6 +347,8 @@ public struct StagedPluginPreview: Identifiable, Hashable, Sendable {
 /// Only `name` + `description` of enabled skills enter the system prompt; full `SKILL.md` bodies load on demand.
 public struct PluginCapabilitySummary: Hashable, Sendable {
     public static let readSkillToolName = "read_plugin_skill"
+    public static let listMCPToolsToolName = "list_plugin_mcp_tools"
+    public static let callMCPToolToolName = "call_plugin_mcp_tool"
 
     public let skills: [PluginSkillDescriptor]
     public let commands: [PluginSlashCommand]
@@ -366,16 +368,29 @@ public struct PluginCapabilitySummary: Hashable, Sendable {
         skills.isEmpty && commands.isEmpty && mcpServers.isEmpty
     }
 
-    /// Progressive disclosure prompt block: injects only skill names + descriptions (never full bodies).
+    /// Progressive disclosure prompt block: injects only skill names/descriptions and trusted MCP server names (never full skill bodies).
     public func systemPromptBlock() -> String? {
-        guard !skills.isEmpty else { return nil }
-        var lines: [String] = [
-            "INSTALLED PLUGIN SKILLS (progressive disclosure — call `\(Self.readSkillToolName)` with `name` only when a task matches a skill):"
-        ]
-        for skill in skills {
-            lines.append("- \(skill.name) [\(skill.pluginID)]: \(skill.description)")
+        var sections: [String] = []
+        if !skills.isEmpty {
+            var lines: [String] = [
+                "INSTALLED PLUGIN SKILLS (progressive disclosure — call `\(Self.readSkillToolName)` with `name` only when a task matches a skill):"
+            ]
+            for skill in skills {
+                lines.append("- \(skill.name) [\(skill.pluginID)]: \(skill.description)")
+            }
+            sections.append(lines.joined(separator: "\n"))
         }
-        return lines.joined(separator: "\n")
+        if !mcpServers.isEmpty {
+            var lines: [String] = [
+                "TRUSTED PLUGIN MCP SERVERS (call `\(Self.listMCPToolsToolName)` to inspect tools and `\(Self.callMCPToolToolName)` to invoke one):"
+            ]
+            for server in mcpServers {
+                let transport = server.isHTTP ? "http" : "stdio"
+                lines.append("- \(server.name) [\(server.pluginID), \(transport)]")
+            }
+            sections.append(lines.joined(separator: "\n"))
+        }
+        return sections.isEmpty ? nil : sections.joined(separator: "\n\n")
     }
 }
 

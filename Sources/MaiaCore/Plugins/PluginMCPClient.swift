@@ -45,6 +45,189 @@ public enum PluginMCPClient {
         return url
     }
 
+    /// Dispatches `tools/list` over Streamable HTTP or newline-delimited stdio JSON-RPC 2.0.
+    public static func listTools(
+        spec: PluginMCPServerSpec,
+        session: URLSession = .shared
+    ) async throws -> [PluginMCPToolDescriptor] {
+        if spec.isHTTP {
+            return try await listToolsHTTP(spec: spec, session: session)
+        }
+        if spec.isStdio {
+            return try await listToolsStdio(spec: spec)
+        }
+        throw PluginMCPError.invalidEndpoint("MCP server '\(spec.name)' specifies neither url nor command.")
+    }
+
+    /// Dispatches `tools/call` over Streamable HTTP or newline-delimited stdio JSON-RPC 2.0.
+    public static func callTool(
+        spec: PluginMCPServerSpec,
+        toolName: String,
+        arguments: [String: Any],
+        session: URLSession = .shared
+    ) async throws -> String {
+        if spec.isHTTP {
+            return try await callToolHTTP(spec: spec, toolName: toolName, arguments: arguments, session: session)
+        }
+        if spec.isStdio {
+            return try await callToolStdio(spec: spec, toolName: toolName, arguments: arguments)
+        }
+        throw PluginMCPError.invalidEndpoint("MCP server '\(spec.name)' specifies neither url nor command.")
+    }
+
+    /// Queries `tools/list` on a stdio MCP server (short-lived JSON-RPC session with strict timeout).
+    public static func listToolsStdio(
+        spec: PluginMCPServerSpec,
+        timeoutSeconds: TimeInterval = 15
+    ) async throws -> [PluginMCPToolDescriptor] {
+        let responseData = try await runStdioRPC(
+            spec: spec,
+            method: "tools/list",
+            params: [:],
+            requestID: 2,
+            timeoutSeconds: timeoutSeconds
+        )
+        return try parseToolsListResponse(data: responseData, serverName: spec.name)
+    }
+
+    /// Invokes `tools/call` on a stdio MCP server (short-lived JSON-RPC session with strict timeout).
+    public static func callToolStdio(
+        spec: PluginMCPServerSpec,
+        toolName: String,
+        arguments: [String: Any],
+        timeoutSeconds: TimeInterval = 30
+    ) async throws -> String {
+        let responseData = try await runStdioRPC(
+            spec: spec,
+            method: "tools/call",
+            params: ["name": toolName, "arguments": arguments],
+            requestID: 2,
+            timeoutSeconds: timeoutSeconds
+        )
+        return try parseToolCallResponse(data: responseData)
+    }
+
+    private static func runStdioRPC(
+        spec: PluginMCPServerSpec,
+        method: String,
+        params: [String: Any],
+        requestID: Int,
+        timeoutSeconds: TimeInterval
+    ) async throws -> Data {
+        guard let rawCommand = spec.command?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawCommand.isEmpty else {
+            throw PluginMCPError.invalidEndpoint("Missing command on stdio MCP server '\(spec.name)'.")
+        }
+
+        let initMsg: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": [
+                "protocolVersion": "2024-11-05",
+                "capabilities": [:],
+                "clientInfo": ["name": "MaiaChat", "version": "2.3.0"],
+            ],
+        ]
+        let initializedNote: [String: Any] = [
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+        ]
+        let requestMsg: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": requestID,
+            "method": method,
+            "params": params,
+        ]
+
+        let wireLines = try [initMsg, initializedNote, requestMsg].map { msg -> Data in
+            var line = try JSONSerialization.data(withJSONObject: msg, options: [.withoutEscapingSlashes])
+            line.append(0x0A)
+            return line
+        }
+        let stdinPayload = wireLines.reduce(into: Data()) { $0.append($1) }
+        let args = spec.args
+        let extraEnv = spec.env
+        let serverName = spec.name
+
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                if rawCommand.hasPrefix("/") {
+                    proc.executableURL = URL(fileURLWithPath: rawCommand)
+                    proc.arguments = args
+                } else {
+                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                    proc.arguments = [rawCommand] + args
+                }
+                var env = ProcessInfo.processInfo.environment
+                for (k, v) in extraEnv { env[k] = v }
+                proc.environment = env
+
+                let stdinPipe = Pipe()
+                let stdoutPipe = Pipe()
+                let stderrPipe = Pipe()
+                proc.standardInput = stdinPipe
+                proc.standardOutput = stdoutPipe
+                proc.standardError = stderrPipe
+
+                let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+                timer.schedule(deadline: .now() + timeoutSeconds)
+                timer.setEventHandler {
+                    if proc.isRunning {
+                        proc.terminate()
+                    }
+                }
+                timer.resume()
+
+                defer {
+                    timer.cancel()
+                    if proc.isRunning {
+                        proc.terminate()
+                    }
+                }
+
+                do {
+                    try proc.run()
+                    stdinPipe.fileHandleForWriting.write(stdinPayload)
+                    try? stdinPipe.fileHandleForWriting.close()
+                    let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                    proc.waitUntilExit()
+
+                    let text = String(decoding: outData, as: UTF8.self)
+                    for rawLine in text.components(separatedBy: .newlines) {
+                        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard trimmed.hasPrefix("{"), let lineData = trimmed.data(using: .utf8),
+                              let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                            continue
+                        }
+                        if let respID = json["id"] as? Int, respID == requestID {
+                            if let err = json["error"] as? [String: Any] {
+                                let msg = (err["message"] as? String) ?? "Unknown JSON-RPC error"
+                                continuation.resume(throwing: PluginMCPError.protocolError("\(serverName): \(msg)"))
+                                return
+                            }
+                            continuation.resume(returning: lineData)
+                            return
+                        }
+                    }
+
+                    let errText = String(decoding: stderrPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    continuation.resume(
+                        throwing: PluginMCPError.transportError(
+                            errText.isEmpty
+                                ? "Stdio MCP server '\(serverName)' closed without returning response id \(requestID)."
+                                : "Stdio MCP server '\(serverName)' failed: \(String(errText.prefix(280)))"
+                        )
+                    )
+                } catch {
+                    continuation.resume(throwing: PluginMCPError.transportError(error.localizedDescription))
+                }
+            }
+        }
+    }
+
     /// Queries `tools/list` on a Streamable HTTP MCP server.
     public static func listToolsHTTP(
         spec: PluginMCPServerSpec,
@@ -69,7 +252,7 @@ public enum PluginMCPClient {
             "method": "tools/list",
             "params": [:],
         ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
 
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -108,7 +291,7 @@ public enum PluginMCPClient {
                 "arguments": arguments,
             ],
         ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
 
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {

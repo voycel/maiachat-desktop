@@ -1081,22 +1081,40 @@ public actor LocalAgentLoopRunner {
         }
     }
 
-    /// Returns built-in tools plus optional progressive-disclosure plugin skill reader when enabled plugins expose skills.
+    /// Returns built-in tools plus optional progressive-disclosure plugin skill reader and trusted MCP tools.
     public static func tools(
         for mode: CodingAgentMode,
         pluginCapabilities: PluginCapabilitySummary?
     ) -> [LocalToolDefinition] {
         var result = tools(for: mode)
-        guard mode != .ask, let caps = pluginCapabilities, !caps.skills.isEmpty else {
+        guard mode != .ask, let caps = pluginCapabilities else {
             return result
         }
-        result.append(
-            LocalToolDefinition(
-                name: PluginCapabilitySummary.readSkillToolName,
-                description: "Load the full instructions of an installed plugin SKILL.md on demand by skill name.",
-                parametersJSON: #"{"type":"object","properties":{"name":{"type":"string","description":"Exact skill name listed in INSTALLED PLUGIN SKILLS"}},"required":["name"]}"#
+        if !caps.skills.isEmpty {
+            result.append(
+                LocalToolDefinition(
+                    name: PluginCapabilitySummary.readSkillToolName,
+                    description: "Load the full instructions of an installed plugin SKILL.md on demand by skill name.",
+                    parametersJSON: #"{"type":"object","properties":{"name":{"type":"string","description":"Exact skill name listed in INSTALLED PLUGIN SKILLS"}},"required":["name"]}"#
+                )
             )
-        )
+        }
+        if !caps.mcpServers.isEmpty {
+            result.append(
+                LocalToolDefinition(
+                    name: PluginCapabilitySummary.listMCPToolsToolName,
+                    description: "List tools exposed by an enabled, user-trusted plugin MCP server.",
+                    parametersJSON: #"{"type":"object","properties":{"server":{"type":"string","description":"Exact MCP server name listed in TRUSTED PLUGIN MCP SERVERS"}},"required":["server"]}"#
+                )
+            )
+            result.append(
+                LocalToolDefinition(
+                    name: PluginCapabilitySummary.callMCPToolToolName,
+                    description: "Invoke a tool on an enabled, user-trusted plugin MCP server (requires approval under standard policy).",
+                    parametersJSON: #"{"type":"object","properties":{"server":{"type":"string","description":"Exact MCP server name"},"tool":{"type":"string","description":"Tool name returned by list_plugin_mcp_tools"},"arguments":{"type":"object","description":"JSON arguments object for the MCP tool"}},"required":["server","tool"]}"#
+                )
+            )
+        }
         return result
     }
 
@@ -1105,7 +1123,8 @@ public actor LocalAgentLoopRunner {
         case "write_file", "edit_file", "delete_file", "run_command", "sculta_3d",
              "generate_image", "generate_video",
              "computer_focus_app", "computer_mouse", "computer_keyboard",
-             "noca_computer_action", "noca_browser_action":
+             "noca_computer_action", "noca_browser_action",
+             PluginCapabilitySummary.callMCPToolToolName:
             return true
         default:
             return false
@@ -3051,6 +3070,51 @@ public actor LocalAgentLoopRunner {
                 return ("Failed to read plugin skill '\(skillName)': \(error.localizedDescription)", true)
             }
 
+        case PluginCapabilitySummary.listMCPToolsToolName:
+            guard let serverName = (args["server"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !serverName.isEmpty else {
+                return ("Missing required argument: server", true)
+            }
+            guard let spec = pluginCapabilities?.mcpServers.first(where: {
+                $0.name.caseInsensitiveCompare(serverName) == .orderedSame
+                    || $0.id.caseInsensitiveCompare(serverName) == .orderedSame
+            }) else {
+                return ("Trusted plugin MCP server '\(serverName)' is not installed or not enabled.", true)
+            }
+            do {
+                let tools = try await PluginMCPClient.listTools(spec: spec)
+                if tools.isEmpty {
+                    return ("MCP server '\(spec.name)' returned 0 tools.", false)
+                }
+                let lines = tools.map { tool in
+                    tool.description.isEmpty ? "- \(tool.name)" : "- \(tool.name): \(tool.description)"
+                }
+                return (String(lines.joined(separator: "\n").prefix(20_000)), false)
+            } catch {
+                return ("MCP tools/list failed for '\(spec.name)': \(error.localizedDescription)", true)
+            }
+
+        case PluginCapabilitySummary.callMCPToolToolName:
+            guard let serverName = (args["server"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !serverName.isEmpty,
+                  let toolName = (args["tool"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !toolName.isEmpty else {
+                return ("Missing required arguments: server and tool", true)
+            }
+            guard let spec = pluginCapabilities?.mcpServers.first(where: {
+                $0.name.caseInsensitiveCompare(serverName) == .orderedSame
+                    || $0.id.caseInsensitiveCompare(serverName) == .orderedSame
+            }) else {
+                return ("Trusted plugin MCP server '\(serverName)' is not installed or not enabled.", true)
+            }
+            let toolArgs = (args["arguments"] as? [String: Any]) ?? [:]
+            do {
+                let result = try await PluginMCPClient.callTool(spec: spec, toolName: toolName, arguments: toolArgs)
+                return (String(result.prefix(24_000)), false)
+            } catch {
+                return ("MCP tools/call '\(toolName)' failed on '\(spec.name)': \(error.localizedDescription)", true)
+            }
+
         case MediaStudioToolBridge.listModelsToolName:
             return await MediaStudioToolBridge.executeListModels(
                 arguments: args,
@@ -3575,6 +3639,10 @@ public actor LocalAgentLoopRunner {
             return "sculta_3d \(action)\(path)"
         case PluginCapabilitySummary.readSkillToolName:
             return "read_plugin_skill: \(args["name"] as? String ?? "?")"
+        case PluginCapabilitySummary.listMCPToolsToolName:
+            return "mcp list: \(args["server"] as? String ?? "?")"
+        case PluginCapabilitySummary.callMCPToolToolName:
+            return "mcp \(args["server"] as? String ?? "?")::\(args["tool"] as? String ?? "?")"
         case MediaStudioToolBridge.listModelsToolName:
             let mod = (args["modality"] as? String).flatMap { $0.isEmpty || $0 == "all" ? nil : " (\($0))" } ?? ""
             return "list_media_models\(mod)"

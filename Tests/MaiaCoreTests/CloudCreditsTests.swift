@@ -134,4 +134,54 @@ struct CloudCreditsTests {
         #expect(smallExceeds == false)
         #expect(small.estimatedRamGB <= 10)
     }
+
+    @Test func routesMaiaCloudCreditModelsAndInferenceKeysToOpenAIGateway() throws {
+        let baseURL = URL(string: "https://maiachat.com")!
+
+        // 1. mc_live_ Inference API key routes to /api/v1/chat/completions with Bearer header
+        let mcEndpoint = LocalEndpointConfig.maiaCloud(
+            baseURL: baseURL,
+            modelID: "maiachat/deepseek-v4.1-flash",
+            apiKey: "mc_live_test_key_12345"
+        )
+        #expect(mcEndpoint.usesMaiaExternalAPIKey == true)
+        let mcReq = try LocalDirectClient.buildURLRequest(
+            endpoint: mcEndpoint,
+            messages: [LocalChatMessage(role: .user, content: "ping")]
+        )
+        #expect(mcReq.url?.absoluteString == "https://maiachat.com/api/v1/chat/completions")
+        #expect(mcReq.value(forHTTPHeaderField: "Authorization") == "Bearer mc_live_test_key_12345")
+        #expect(mcReq.value(forHTTPHeaderField: "Cookie") == nil)
+
+        // 2. Signed-in Desktop session cookie targeting maiachat/* Cloud Credit model ALSO routes to /api/v1/chat/completions with Cookie + Origin
+        let cookieEndpoint = LocalEndpointConfig.maiaCloud(
+            baseURL: baseURL,
+            modelID: "maiachat/deepseek-v4.1-flash-unrestricted",
+            apiKey: nil,
+            session: NativeSession(cookieName: "better-auth.session_token", cookieValue: "sess_abc123", user: nil)
+        )
+        #expect(cookieEndpoint.usesMaiaExternalAPIKey == true)
+        let cookieReq = try LocalDirectClient.buildURLRequest(
+            endpoint: cookieEndpoint,
+            messages: [LocalChatMessage(role: .user, content: "hello")]
+        )
+        #expect(cookieReq.url?.absoluteString == "https://maiachat.com/api/v1/chat/completions")
+        #expect(cookieReq.value(forHTTPHeaderField: "Cookie") == "better-auth.session_token=sess_abc123")
+        #expect(cookieReq.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(cookieReq.value(forHTTPHeaderField: "Origin") == "https://maiachat.com")
+
+        // 3. Non-maiachat model with cookie only still uses legacy /api/chat UI fallback
+        let legacyEndpoint = LocalEndpointConfig.maiaCloud(
+            baseURL: baseURL,
+            modelID: "anthropic/claude-sonnet-4",
+            apiKey: nil,
+            session: NativeSession(cookieName: "better-auth.session_token", cookieValue: "sess_abc123", user: nil)
+        )
+        #expect(legacyEndpoint.usesMaiaExternalAPIKey == false)
+        let legacyReq = try LocalDirectClient.buildURLRequest(
+            endpoint: legacyEndpoint,
+            messages: [LocalChatMessage(role: .user, content: "hello")]
+        )
+        #expect(legacyReq.url?.absoluteString == "https://maiachat.com/api/chat")
+    }
 }

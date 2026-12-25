@@ -172,4 +172,78 @@ struct PluginSystemTests {
         let output = try PluginMCPClient.parseToolCallResponse(data: callJSON)
         #expect(output.contains("credit_wallets"))
     }
+
+    @Test func executesTrustedPluginStdioMCPToolsThroughAgentRunnerWithApprovalGating() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "maiachat-mcp-stdio-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Minimal deterministic JSON-RPC 2.0 stdio MCP stub implemented via /bin/sh
+        let stubScript = root.appending(path: "mcp-stub.sh")
+        let scriptBody = """
+        #!/bin/sh
+        while IFS= read -r line; do
+          case "$line" in
+            *'"method":"tools/list"'*)
+              printf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo_status","description":"Return workspace status"}]}}'
+              ;;
+            *'"method":"tools/call"'*)
+              printf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"mcp-stdio-ok"}]}}'
+              ;;
+          esac
+        done
+        """
+        try Data(scriptBody.utf8).write(to: stubScript)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stubScript.path)
+
+        let mcpSpec = PluginMCPServerSpec(
+            pluginID: "db-inspector",
+            name: "local-stub",
+            command: stubScript.path
+        )
+        let caps = PluginCapabilitySummary(skills: [], commands: [], mcpServers: [mcpSpec])
+
+        // Built-in count stays 18; plugin MCP capability appends list + call tools
+        #expect(LocalAgentLoopRunner.tools(for: .agent).count == 18)
+        #expect(LocalAgentLoopRunner.tools(for: .agent, pluginCapabilities: caps).count == 20)
+
+        // System prompt advertises trusted MCP server name
+        let promptBlock = try #require(caps.systemPromptBlock())
+        #expect(promptBlock.contains("TRUSTED PLUGIN MCP SERVERS"))
+        #expect(promptBlock.contains("local-stub"))
+
+        // call_plugin_mcp_tool is mutating and requires approval under .autoWorkspace
+        let callReq = LocalToolCall(
+            id: "call_mcp_1",
+            name: PluginCapabilitySummary.callMCPToolToolName,
+            argumentsJSON: #"{"server":"local-stub","tool":"echo_status","arguments":{}}"#
+        )
+        #expect(LocalAgentLoopRunner.isMutatingTool(PluginCapabilitySummary.callMCPToolToolName) == true)
+        #expect(LocalAgentLoopRunner.requiresApproval(for: callReq, policy: .autoWorkspace) == true)
+        #expect(LocalAgentLoopRunner.isMutatingTool(PluginCapabilitySummary.listMCPToolsToolName) == false)
+
+        // End-to-end execution of list_plugin_mcp_tools and call_plugin_mcp_tool over stdio
+        let listReq = LocalToolCall(
+            id: "list_mcp_1",
+            name: PluginCapabilitySummary.listMCPToolsToolName,
+            argumentsJSON: #"{"server":"local-stub"}"#
+        )
+        let listRes = await LocalAgentLoopRunner.executeTool(listReq, workspaceURL: root, pluginCapabilities: caps)
+        #expect(listRes.isError == false)
+        #expect(listRes.output.contains("echo_status"))
+
+        let callRes = await LocalAgentLoopRunner.executeTool(callReq, workspaceURL: root, pluginCapabilities: caps)
+        #expect(callRes.isError == false)
+        #expect(callRes.output == "mcp-stdio-ok")
+
+        // Untrusted / unknown server names are strictly refused
+        let unknownReq = LocalToolCall(
+            id: "bad_mcp_1",
+            name: PluginCapabilitySummary.callMCPToolToolName,
+            argumentsJSON: #"{"server":"untrusted-server","tool":"pwn"}"#
+        )
+        let badRes = await LocalAgentLoopRunner.executeTool(unknownReq, workspaceURL: root, pluginCapabilities: caps)
+        #expect(badRes.isError == true)
+    }
 }

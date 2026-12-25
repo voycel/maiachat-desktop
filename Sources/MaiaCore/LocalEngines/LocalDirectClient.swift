@@ -380,10 +380,15 @@ public struct LocalEndpointConfig: Hashable, Codable, Sendable {
         baseURL.host()?.lowercased() == "openrouter.ai"
     }
 
-    /// True when this endpoint uses a MaiaChat external API key (`maia_sk_...`) over `/api/v1/chat/completions`.
+    /// True when this endpoint routes through MaiaChat's OpenAI-compatible `/api/v1/chat/completions` gateway:
+    /// either via a Bearer API key (`maia_sk_...` / `mc_live_...`) or when targeting a `maiachat/*` Cloud Credit model.
     public var usesMaiaExternalAPIKey: Bool {
-        dialect == .maiaCloudChat
-            && (apiKey?.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("maia_sk_") == true)
+        guard dialect == .maiaCloudChat else { return false }
+        let trimmed = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.hasPrefix("maia_sk_") || trimmed.hasPrefix("mc_live_") {
+            return true
+        }
+        return modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("maiachat/")
     }
 
     /// True when this endpoint invokes a local CLI transport (`claude`, `codex`, or `gemini-api`) instead of HTTP.
@@ -2517,11 +2522,13 @@ public actor LocalDirectClient {
         }
 
         // Reuse OpenAI request schema (full tool-calling + stream_options) over MaiaChat /api/v1/chat/completions.
+        let trimmedAuth = endpoint.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isBearerToken = trimmedAuth.hasPrefix("maia_sk_") || trimmedAuth.hasPrefix("mc_live_")
         let openAIEndpoint = LocalEndpointConfig(
             engineID: nil,
             baseURL: url.deletingLastPathComponent(),
             dialect: .openAI,
-            apiKey: endpoint.apiKey,
+            apiKey: isBearerToken ? trimmedAuth : nil,
             modelID: endpoint.modelID,
             label: endpoint.label
         )
@@ -2535,6 +2542,14 @@ public actor LocalDirectClient {
         )
         req.url = url
         req.setValue(nil, forHTTPHeaderField: "x-api-key")
+        if !isBearerToken, !trimmedAuth.isEmpty {
+            if trimmedAuth.contains("=") {
+                req.setValue(trimmedAuth, forHTTPHeaderField: "Cookie")
+                req.setValue(APIClient.originHeader(for: endpoint.baseURL), forHTTPHeaderField: "Origin")
+            } else {
+                req.setValue("Bearer \(trimmedAuth)", forHTTPHeaderField: "Authorization")
+            }
+        }
         return req
     }
 
