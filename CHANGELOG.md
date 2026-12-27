@@ -4,6 +4,12 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.3] - 2026-12-27 (Build 19)
+
+### Fixed
+- **Swift Law-of-Exclusivity crash on local agent completion (`WorkspaceStudioStore`):** Fixed a deterministic `SIGABRT` (`_swift_reportExclusivityConflict` / simultaneous modify + read on `@Observable` `sessionRuntimes`) in `WorkspaceStudioStore.handleAgentEvent(_:forSessionID:)` when handling `.completed` events (`sessionRuntimes[sid]?.status = sessionRuntimes[sid]?.pausedRunNotice != nil ? .paused : .idle`). Multi-field `sessionRuntimes` updates now use a copy-modify-write helper (`updateSessionRuntime(_:_:)`), avoiding overlapping accesses while keeping token-streaming `+=` appends in-place.
+- **App-layer regression tests (`MaiaChatTests`):** Added a `MaiaChatTests` test target in `Package.swift` with `WorkspaceStudioStoreExclusivityTests` covering normal `.completed`, paused `.completed`, and background session lifecycle + `.failed` transitions.
+
 ## [2.3.2] - 2026-12-25 (Build 18)
 
 ### Added

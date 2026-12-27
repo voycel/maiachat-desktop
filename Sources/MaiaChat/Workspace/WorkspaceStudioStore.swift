@@ -3893,6 +3893,12 @@ final class WorkspaceStudioStore {
         }
     }
 
+    private func updateSessionRuntime(_ sessionID: String, _ mutate: (inout StudioSessionRuntime) -> Void) {
+        guard !sessionID.isEmpty, var runtime = sessionRuntimes[sessionID] else { return }
+        mutate(&runtime)
+        sessionRuntimes[sessionID] = runtime
+    }
+
     func handleAgentEvent(_ event: AgentLoopEvent, forSessionID sessionID: String? = nil) {
         let sid = sessionID ?? activeSessionID ?? ""
         let isForeground = sid.isEmpty || sid == activeSessionID
@@ -3902,11 +3908,13 @@ final class WorkspaceStudioStore {
 
         switch event {
         case .iterationStarted(let iteration, let maxIters, let routeLabel):
-            sessionRuntimes[sid]?.currentIteration = iteration
-            sessionRuntimes[sid]?.currentMaxIterations = maxIters
-            sessionRuntimes[sid]?.currentRouteLabel = routeLabel
-            sessionRuntimes[sid]?.streamingText = ""
-            sessionRuntimes[sid]?.streamingReasoning = ""
+            updateSessionRuntime(sid) { rt in
+                rt.currentIteration = iteration
+                rt.currentMaxIterations = maxIters
+                rt.currentRouteLabel = routeLabel
+                rt.streamingText = ""
+                rt.streamingReasoning = ""
+            }
             if isForeground {
                 currentIteration = iteration
                 currentMaxIterations = maxIters
@@ -3916,11 +3924,13 @@ final class WorkspaceStudioStore {
             }
 
         case .rolePhaseChanged(let role, let routeLabel, let summary):
-            sessionRuntimes[sid]?.currentRole = role
-            sessionRuntimes[sid]?.currentRouteLabel = "\(role) · \(routeLabel)"
-            sessionRuntimes[sid]?.currentPhaseSummary = summary
-            sessionRuntimes[sid]?.streamingText = ""
-            sessionRuntimes[sid]?.streamingReasoning = ""
+            updateSessionRuntime(sid) { rt in
+                rt.currentRole = role
+                rt.currentRouteLabel = "\(role) · \(routeLabel)"
+                rt.currentPhaseSummary = summary
+                rt.streamingText = ""
+                rt.streamingReasoning = ""
+            }
             if isForeground {
                 currentRole = role
                 currentRouteLabel = "\(role) · \(routeLabel)"
@@ -3930,14 +3940,16 @@ final class WorkspaceStudioStore {
             }
 
         case .runNotice(let text):
-            sessionRuntimes[sid]?.runStatusNotice = text
+            updateSessionRuntime(sid) { $0.runStatusNotice = text }
             if isForeground { runStatusNotice = text }
 
         case .paused(let reason, let summary, let iterations):
             let notice = PausedRunNotice(reason: reason, summary: summary, iterations: iterations)
-            sessionRuntimes[sid]?.pausedRunNotice = notice
-            sessionRuntimes[sid]?.status = .paused
-            sessionRuntimes[sid]?.lastStoppedAt = Date()
+            updateSessionRuntime(sid) { rt in
+                rt.pausedRunNotice = notice
+                rt.status = .paused
+                rt.lastStoppedAt = Date()
+            }
             if isForeground { pausedRunNotice = notice }
 
         case .assistantTurnCompleted(let assistantMessage):
@@ -3970,8 +3982,10 @@ final class WorkspaceStudioStore {
                 }
                 updateLiveTelemetryMetrics(from: telemetry)
             }
-            sessionRuntimes[sid]?.streamingText = ""
-            sessionRuntimes[sid]?.streamingReasoning = ""
+            updateSessionRuntime(sid) { rt in
+                rt.streamingText = ""
+                rt.streamingReasoning = ""
+            }
             if isForeground {
                 streamingText = ""
                 streamingReasoning = ""
@@ -4073,30 +4087,32 @@ final class WorkspaceStudioStore {
 
         case .verificationStarted(let command):
             let note = "Running verification: \(command)"
-            sessionRuntimes[sid]?.verificationNote = note
+            updateSessionRuntime(sid) { $0.verificationNote = note }
             if isForeground { verificationNote = note }
 
         case .verificationCompleted(let command, let exitCode, _):
             let note = exitCode == 0
                 ? "Verified (\(command) exited 0)"
                 : "Verification failed (\(command) exited \(exitCode))"
-            sessionRuntimes[sid]?.verificationNote = note
+            updateSessionRuntime(sid) { $0.verificationNote = note }
             if isForeground { verificationNote = note }
 
         case .escalated(let reason, _):
-            sessionRuntimes[sid]?.escalationNote = reason
+            updateSessionRuntime(sid) { $0.escalationNote = reason }
             if isForeground { escalationNote = reason }
 
         case .completed(_, _, let fullMessages, let telemetry):
-            sessionRuntimes[sid]?.messages = fullMessages
-            sessionRuntimes[sid]?.streamingText = ""
-            sessionRuntimes[sid]?.streamingReasoning = ""
-            sessionRuntimes[sid]?.currentRole = nil
-            sessionRuntimes[sid]?.currentPhaseSummary = nil
-            sessionRuntimes[sid]?.runStatusNotice = nil
-            sessionRuntimes[sid]?.isRunning = false
-            sessionRuntimes[sid]?.status = sessionRuntimes[sid]?.pausedRunNotice != nil ? .paused : .idle
-            sessionRuntimes[sid]?.lastStoppedAt = Date()
+            updateSessionRuntime(sid) { rt in
+                rt.messages = fullMessages
+                rt.streamingText = ""
+                rt.streamingReasoning = ""
+                rt.currentRole = nil
+                rt.currentPhaseSummary = nil
+                rt.runStatusNotice = nil
+                rt.isRunning = false
+                rt.status = rt.pausedRunNotice != nil ? .paused : .idle
+                rt.lastStoppedAt = Date()
+            }
             if isForeground {
                 if let telemetry {
                     liveTelemetry = telemetry
@@ -4115,26 +4131,30 @@ final class WorkspaceStudioStore {
             recordRunError(message, forSessionID: sid)
             let trailing = sessionRuntimes[sid]?.streamingText ?? (isForeground ? streamingText : "")
             let trailingReasoning = sessionRuntimes[sid]?.streamingReasoning ?? (isForeground ? streamingReasoning : "")
-            if !trailing.isEmpty {
-                let partial = LocalChatMessage(
-                    role: .assistant,
-                    content: trailing,
-                    reasoning: trailingReasoning.isEmpty ? nil : trailingReasoning,
-                    authorLabel: sessionRuntimes[sid]?.currentRouteLabel ?? currentRouteLabel,
-                    telemetry: isForeground ? liveTelemetry : nil
-                )
-                sessionRuntimes[sid]?.messages.append(partial)
-                if isForeground { messages.append(partial) }
+            let partial: LocalChatMessage? = trailing.isEmpty ? nil : LocalChatMessage(
+                role: .assistant,
+                content: trailing,
+                reasoning: trailingReasoning.isEmpty ? nil : trailingReasoning,
+                authorLabel: sessionRuntimes[sid]?.currentRouteLabel ?? currentRouteLabel,
+                telemetry: isForeground ? liveTelemetry : nil
+            )
+            updateSessionRuntime(sid) { rt in
+                if let partial {
+                    rt.messages.append(partial)
+                }
+                rt.streamingText = ""
+                rt.streamingReasoning = ""
+                rt.currentRole = nil
+                rt.currentPhaseSummary = nil
+                rt.runStatusNotice = nil
+                rt.isRunning = false
+                rt.status = .failed
+                rt.lastStoppedAt = Date()
             }
-            sessionRuntimes[sid]?.streamingText = ""
-            sessionRuntimes[sid]?.streamingReasoning = ""
-            sessionRuntimes[sid]?.currentRole = nil
-            sessionRuntimes[sid]?.currentPhaseSummary = nil
-            sessionRuntimes[sid]?.runStatusNotice = nil
-            sessionRuntimes[sid]?.isRunning = false
-            sessionRuntimes[sid]?.status = .failed
-            sessionRuntimes[sid]?.lastStoppedAt = Date()
             if isForeground {
+                if let partial {
+                    messages.append(partial)
+                }
                 streamingText = ""
                 streamingReasoning = ""
                 currentRole = nil

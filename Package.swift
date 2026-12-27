@@ -46,5 +46,12 @@ let package = Package(
             swiftSettings: testSwiftSettings,
             linkerSettings: testLinkerSettings
         ),
+        .testTarget(
+            name: "MaiaChatTests",
+            dependencies: ["MaiaChat", "MaiaCore"],
+            path: "Tests/MaiaChatTests",
+            swiftSettings: testSwiftSettings,
+            linkerSettings: testLinkerSettings
+        ),
     ]
 )
