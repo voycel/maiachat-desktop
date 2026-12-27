@@ -804,4 +804,156 @@ struct AgentHarnessUpgradeTests {
             }
         }
     }
+
+    @Test func shouldClassifyReadOnlyVsMutatingShellCommandsAccurately() {
+        // Pure read-only inspection commands (including real audit patterns)
+        let readOnlyCommands = [
+            #"ls -la "/Users/test/Project""#,
+            #"cd "/Users/test/Project" && cat Dockerfile && echo "---""#,
+            #"cd "/Users/test/Project" && find . -maxdepth 4 -not -path "*/node_modules/*""#,
+            #"cd "/Users/test/Project" && grep -n -iE "coolify|public" README.md"#,
+            #"cd "/Users/test/Project" && sed -n '790,800p' tasks/todo.md"#,
+            #"curl -sS --max-time 15 https://example.com/login 2>&1 | grep -oiE "regist""#,
+            #"curl -sS -D - -o /dev/null https://example.com/"#,
+            #"curl -sS -D - -o /tmp/approot.html https://example.com/"#,
+            #"cd "/Users/test/Project" && tar -tzf baseline.tar.gz | head -40"#,
+            #"cd "/Users/test/Project" && tar -xOzf baseline.tar.gz src/server.js | head -80"#,
+            #"cd "/Users/test/Project" && sqlite3 app.db "SELECT id, email FROM app_users LIMIT 10;""#,
+            #"cd "/Users/test/Project" && sqlite3 app.db ".tables""#,
+            #"for p in 22 80 443; do (nc -z -w 3 127.0.0.1 $p && echo "$p open"); done"#,
+            #"lsof -iTCP -sTCP:LISTEN -P -n 2>/dev/null | grep -E "3100""#,
+            #"echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null | openssl x509 -noout -dates"#,
+            #"git status && git diff --stat && git log -n 5"#,
+            #"dig +short example.com"#,
+        ]
+        for cmd in readOnlyCommands {
+            #expect(AgentDoomLoopGuard.isReadOnlyShellCommand(cmd), "Expected read-only: \(cmd)")
+        }
+
+        // Mutating, build, test, or write commands must NEVER be classified as read-only
+        let mutatingCommands = [
+            "swift test",
+            "swift build -c release",
+            "npm test",
+            "npm run build",
+            "python3 scripts/fix.py",
+            "mkdir -p dist && cp a b",
+            "rm -rf /tmp/foo",
+            #"sed -i '' 's/old/new/g' app.js"#,
+            #"find . -name '*.tmp' -delete"#,
+            #"git add . && git commit -m "fix""#,
+            #"tar -xzf baseline.tar.gz"#,
+            #"sqlite3 app.db "DELETE FROM app_sessions;""#,
+            #"curl -sS -X POST -d '{"x":1}' https://example.com/api"#,
+            #"curl -sS -o src/index.html https://example.com/"#,
+            #"echo "hello" > output.txt"#,
+            #"cat a.txt >> b.txt"#,
+        ]
+        for cmd in mutatingCommands {
+            #expect(!AgentDoomLoopGuard.isReadOnlyShellCommand(cmd), "Expected mutating/progress: \(cmd)")
+        }
+    }
+
+    @Test func shouldBreakReadOnlyRunCommandAuditLoopAndInterleavedDuplicateLoopWithoutBlockingRealEdits() {
+        // 1. Replay of the 86-turn DeepSeek read-only `run_command` audit spin (2 varied read-only commands/turn):
+        //    must nudge to wrap up at turn 10 and hard-halt cleanly at turn 14 instead of spinning forever!
+        var auditGuard = AgentDoomLoopGuard()
+        for turn in 1...14 {
+            let d = auditGuard.recordTurn(results: [
+                (
+                    toolName: "run_command",
+                    argumentsJSON: #"{"command":"cd /repo && grep -n coolify file_\#(turn).md"}"#,
+                    output: "exit 0\nmatch \(turn)",
+                    isError: false
+                ),
+                (
+                    toolName: "run_command",
+                    argumentsJSON: #"{"command":"curl -sS -o /dev/null -w '%{http_code}' https://example.com/check/\#(turn)"}"#,
+                    output: "exit 0\n200-\(turn)",
+                    isError: false
+                ),
+            ])
+            if turn == 10 {
+                if case .nudge(let notice, let prompt) = d {
+                    #expect(notice.contains("10 turns"))
+                    #expect(prompt.contains("audit/analysis"))
+                } else {
+                    Issue.record("Expected wrap-up nudge at turn 10 of read-only run_command loop, got \(d)")
+                }
+            } else if turn == 14 {
+                if case .halt(let reason, _) = d {
+                    #expect(reason == .noProgressHalted)
+                } else {
+                    Issue.record("Expected .noProgressHalted at turn 14 of read-only run_command loop, got \(d)")
+                }
+            } else {
+                #expect(d == .allow)
+            }
+        }
+
+        // 2. Interleaved 2-calls-per-turn A/B identical read-only loop triggers recovery nudge on turn 3
+        var abGuard = AgentDoomLoopGuard()
+        let cmdA = (toolName: "run_command", argumentsJSON: #"{"command":"curl -sS https://example.com/login"}"#, output: "exit 0\nlogin", isError: false)
+        let cmdB = (toolName: "run_command", argumentsJSON: #"{"command":"tar -tzf backup.tar.gz"}"#, output: "exit 0\n.env", isError: false)
+        #expect(abGuard.recordTurn(results: [cmdA, cmdB]) == .allow)
+        #expect(abGuard.recordTurn(results: [cmdA, cmdB]) == .allow)
+        let turn3 = abGuard.recordTurn(results: [cmdA, cmdB])
+        if case .nudge(let notice, _) = turn3 {
+            #expect(notice.contains("repeated"))
+        } else {
+            Issue.record("Expected interleaved A/B repeat nudge on turn 3, got \(turn3)")
+        }
+
+        // 3. Real build/test `run_command` or `write_file` resets the no-progress counter cleanly
+        var codingGuard = AgentDoomLoopGuard()
+        for turn in 1...8 {
+            #expect(codingGuard.recordTurn(results: [(
+                toolName: "run_command",
+                argumentsJSON: #"{"command":"grep -rn pattern src/dir_\#(turn)"}"#,
+                output: "exit 0\nline \(turn)",
+                isError: false
+            )]) == .allow)
+        }
+        #expect(codingGuard.recordTurn(results: [(
+            toolName: "run_command",
+            argumentsJSON: #"{"command":"swift test"}"#,
+            output: "exit 0\nall tests passed",
+            isError: false
+        )]) == .allow)
+        // After a real progress turn, 8 more read-only turns remain allowed (counter was reset)
+        for turn in 9...16 {
+            #expect(codingGuard.recordTurn(results: [(
+                toolName: "run_command",
+                argumentsJSON: #"{"command":"cat src/file_\#(turn).swift"}"#,
+                output: "exit 0\nsource \(turn)",
+                isError: false
+            )]) == .allow)
+        }
+
+        // 4. Plan (read-only) mode caps runaway exploration at 16 nudge / 22 halt
+        var planGuard = AgentDoomLoopGuard()
+        for turn in 1...22 {
+            let d = planGuard.recordTurn(results: [(
+                toolName: "read_file",
+                argumentsJSON: #"{"path":"plan_\#(turn).swift"}"#,
+                output: "1: struct S\(turn) {}",
+                isError: false
+            )], isReadOnlyMode: true)
+            if turn == 16 {
+                if case .nudge(let notice, _) = d {
+                    #expect(notice.contains("16"))
+                } else {
+                    Issue.record("Expected Plan mode wrap-up nudge at turn 16, got \(d)")
+                }
+            } else if turn == 22 {
+                if case .halt(let reason, _) = d {
+                    #expect(reason == .noProgressHalted)
+                } else {
+                    Issue.record("Expected Plan mode halt at turn 22, got \(d)")
+                }
+            } else {
+                #expect(d == .allow)
+            }
+        }
+    }
 }

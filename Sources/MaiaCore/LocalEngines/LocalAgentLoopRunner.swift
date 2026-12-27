@@ -396,6 +396,8 @@ public struct AgentDoomLoopGuard: Sendable {
     private var consecutiveIdenticalOutputs = 0
     private var lastIdenticalOutputKey: String?
     private var hasNudgedIdenticalOutput = false
+    private var consecutiveReadOnlyModeTurns = 0
+    private var hasIssuedReadOnlyModeNudge = false
 
     public init() {}
 
@@ -419,6 +421,289 @@ public struct AgentDoomLoopGuard: Sendable {
         }
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Extracts the shell `command` string (if present) from normalized JSON arguments.
+    public static func extractCommandArgument(from normalizedArgs: String) -> String? {
+        guard let data = normalizedArgs.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let command = dict["command"] as? String else {
+            return nil
+        }
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Conservatively returns `true` when a `run_command` shell string performs ONLY read-only
+    /// inspection (e.g. `ls`, `find`, `cat`, `grep`, `sed -n`, `curl` GET, `tar -t`/`-O`,
+    /// read-only `sqlite3`, `git status`/`diff`/`log`) and performs no file mutations, builds, or tests.
+    /// Build/test/edit commands (`swift test`, `npm run build`, `git commit`, `sed -i`, redirections
+    /// to files, etc.) always return `false` so they continue counting as forward progress.
+    public static func isReadOnlyShellCommand(_ rawCommand: String) -> Bool {
+        let trimmed = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        // Split into shell segments across `&&`, `||`, `;`, `|`, and newlines while respecting quotes.
+        // Reject unquoted command substitution (`$(...)` / backticks) or file output redirections.
+        var segments: [[String]] = []
+        var currentTokens: [String] = []
+        var currentToken = ""
+        var quote: Character? = nil
+        var escaped = false
+        let chars = Array(trimmed)
+        var i = 0
+
+        func flushToken() {
+            if !currentToken.isEmpty {
+                currentTokens.append(currentToken)
+                currentToken = ""
+            }
+        }
+        func flushSegment() {
+            flushToken()
+            if !currentTokens.isEmpty {
+                segments.append(currentTokens)
+                currentTokens = []
+            }
+        }
+
+        while i < chars.count {
+            let ch = chars[i]
+            if escaped {
+                currentToken.append(ch)
+                escaped = false
+                i += 1
+                continue
+            }
+            if ch == "\\" && quote != "'" {
+                escaped = true
+                i += 1
+                continue
+            }
+            if let q = quote {
+                if ch == q {
+                    quote = nil
+                } else {
+                    currentToken.append(ch)
+                }
+                i += 1
+                continue
+            }
+            if ch == "'" || ch == "\"" {
+                quote = ch
+                i += 1
+                continue
+            }
+            // Reject command substitution outside single quotes conservatively
+            if ch == "`" || (ch == "$" && i + 1 < chars.count && chars[i + 1] == "(") {
+                return false
+            }
+            // Subshell grouping parens are transparent for segment scanning
+            if ch == "(" || ch == ")" {
+                flushSegment()
+                i += 1
+                continue
+            }
+            // Redirection checks outside quotes
+            if ch == ">" {
+                // Allow benign fd/null redirections (`2>&1`, `1>&2`, `2>/dev/null`, `>/dev/null`, `1>/dev/null`)
+                let prevIsFD = currentToken == "1" || currentToken == "2" || currentToken.isEmpty
+                var j = i + 1
+                if j < chars.count && chars[j] == ">" { j += 1 }
+                while j < chars.count && chars[j] == " " { j += 1 }
+                let rest = String(chars[j...])
+                if prevIsFD && (rest.hasPrefix("&1") || rest.hasPrefix("&2") || rest.hasPrefix("/dev/null")) {
+                    currentToken = ""
+                    if rest.hasPrefix("&1") || rest.hasPrefix("&2") {
+                        i = j + 2
+                    } else {
+                        i = j + "/dev/null".count
+                    }
+                    continue
+                }
+                // Any other file redirection (`> file`, `>> file`) is mutating
+                return false
+            }
+            // Segment delimiters: `&&`, `||`, `|`, `;`, newline
+            if ch == ";" || ch == "\n" {
+                flushSegment()
+                i += 1
+                continue
+            }
+            if ch == "&" && i + 1 < chars.count && chars[i + 1] == "&" {
+                flushSegment()
+                i += 2
+                continue
+            }
+            if ch == "|" {
+                flushSegment()
+                i += (i + 1 < chars.count && chars[i + 1] == "|") ? 2 : 1
+                continue
+            }
+            if ch == " " || ch == "\t" {
+                flushToken()
+                i += 1
+                continue
+            }
+            currentToken.append(ch)
+            i += 1
+        }
+        flushSegment()
+
+        guard !segments.isEmpty else { return false }
+
+        let unconditionalReadOnly: Set<String> = [
+            "cd", "ls", "ll", "cat", "head", "tail", "less", "more",
+            "grep", "egrep", "fgrep", "rg", "ag", "ack",
+            "awk", "cut", "sort", "uniq", "wc", "tr", "diff", "comm", "cmp",
+            "file", "stat", "du", "df", "pwd", "echo", "printf",
+            "true", "false", "test", "[", "which", "command", "type",
+            "realpath", "readlink", "dirname", "basename", "date", "uname",
+            "whoami", "id", "env", "printenv", "ps", "lsof",
+            "dig", "nslookup", "host", "whois", "ping", "nc", "netcat",
+            "strings", "shasum", "sha256sum", "md5", "md5sum", "base64",
+            "jq", "yq", "tree", "hexdump", "xxd",
+        ]
+        let shellControlPrefixes: Set<String> = ["do", "then", "else", "elif", "if", "!"]
+        let shellControlOnly: Set<String> = ["done", "fi", "else", "do", "then"]
+        let gitReadOnlySubcommands: Set<String> = [
+            "status", "diff", "log", "show", "branch", "tag", "rev-parse",
+            "ls-files", "ls-tree", "grep", "blame", "shortlog", "describe", "remote",
+        ]
+        let sqliteMutatingMarkers = [
+            "insert ", "update ", "delete ", "drop ", "alter ", "create ",
+            "replace ", "vacuum", "attach ", "reindex", ".restore", ".import",
+        ]
+
+        var sawExecutable = false
+
+        for rawSeg in segments {
+            var seg = rawSeg
+            // Strip shell control keywords and `for <var> in ...` headers
+            while let first = seg.first, shellControlPrefixes.contains(first) {
+                seg.removeFirst()
+            }
+            if seg.isEmpty { continue }
+            if seg.count == 1 && shellControlOnly.contains(seg[0]) { continue }
+            if seg[0] == "for" || seg[0] == "while" || seg[0] == "until" {
+                continue
+            }
+            // Strip leading VAR=val assignments
+            while let first = seg.first, first.contains("="), !first.hasPrefix("-"), !first.hasPrefix("/") {
+                seg.removeFirst()
+            }
+            // Strip leading `timeout <duration>` wrapper
+            if seg.first == "timeout", seg.count >= 3 {
+                seg.removeFirst(2)
+            }
+            guard let rawExe = seg.first else { continue }
+            let exe = (rawExe as NSString).lastPathComponent.lowercased()
+            let args = Array(seg.dropFirst())
+            sawExecutable = true
+
+            if unconditionalReadOnly.contains(exe) {
+                continue
+            }
+
+            switch exe {
+            case "find":
+                let mutatingFindFlags: Set<String> = ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fls"]
+                if args.contains(where: { mutatingFindFlags.contains($0) }) {
+                    return false
+                }
+            case "sed":
+                if args.contains(where: { $0 == "-i" || $0.hasPrefix("-i") || $0 == "--in-place" || $0.hasPrefix("--in-place=") }) {
+                    return false
+                }
+            case "git":
+                var idx = 0
+                while idx < args.count {
+                    let tok = args[idx]
+                    if tok == "-C" || tok == "-c" || tok == "--git-dir" || tok == "--work-tree" {
+                        idx += 2
+                    } else if tok.hasPrefix("-") {
+                        idx += 1
+                    } else {
+                        break
+                    }
+                }
+                guard idx < args.count else { return false }
+                let sub = args[idx].lowercased()
+                if sub == "config" {
+                    let restArgs = args[(idx + 1)...]
+                    if !restArgs.contains(where: { $0 == "--get" || $0 == "--get-all" || $0 == "--list" || $0 == "-l" }) {
+                        return false
+                    }
+                } else if !gitReadOnlySubcommands.contains(sub) {
+                    return false
+                }
+            case "curl":
+                var idx = 0
+                while idx < args.count {
+                    let tok = args[idx]
+                    let lower = tok.lowercased()
+                    // Note: curl short flags are case-sensitive (`-d` is POST data, `-D` is dump-header;
+                    // `-F` is multipart form upload, `-f` is --fail; `-T` is upload file).
+                    if tok == "-d" || tok == "-F" || tok == "-T"
+                        || lower == "--data" || lower == "--data-raw" || lower == "--data-binary"
+                        || lower == "--data-urlencode" || lower == "--form" || lower == "--form-string"
+                        || lower == "--upload-file" || lower == "--json" {
+                        return false
+                    }
+                    if tok == "-X" || lower == "--request" {
+                        guard idx + 1 < args.count else { return false }
+                        let method = args[idx + 1].uppercased()
+                        if method != "GET" && method != "HEAD" && method != "OPTIONS" {
+                            return false
+                        }
+                        idx += 2
+                        continue
+                    }
+                    if tok == "-o" || lower == "--output" {
+                        guard idx + 1 < args.count else { return false }
+                        let outPath = args[idx + 1]
+                        if outPath != "/dev/null" && !outPath.hasPrefix("/tmp/") {
+                            return false
+                        }
+                        idx += 2
+                        continue
+                    }
+                    if tok == "-D" || lower == "--dump-header" {
+                        guard idx + 1 < args.count else { return false }
+                        let dumpPath = args[idx + 1]
+                        if dumpPath != "-" && dumpPath != "/dev/null" && !dumpPath.hasPrefix("/tmp/") {
+                            return false
+                        }
+                        idx += 2
+                        continue
+                    }
+                    idx += 1
+                }
+            case "tar":
+                let flags = args.filter { $0.hasPrefix("-") || ($0 == args.first && !$0.contains("/") && !$0.contains(".")) }
+                let isList = flags.contains { $0 == "--list" || ($0.contains("t") && !$0.contains("c") && !$0.contains("x")) }
+                let isExtractToStdout = flags.contains { $0.contains("O") || $0 == "--to-stdout" }
+                if !isList && !isExtractToStdout {
+                    return false
+                }
+            case "sqlite3":
+                let joinedLower = " " + args.joined(separator: " ").lowercased() + " "
+                if sqliteMutatingMarkers.contains(where: { joinedLower.contains($0) }) {
+                    return false
+                }
+            case "openssl":
+                let allowedOpenssl: Set<String> = ["s_client", "x509", "verify", "dgst", "version", "ciphers", "asn1parse"]
+                guard let sub = args.first?.lowercased(), allowedOpenssl.contains(sub) else {
+                    return false
+                }
+            case "plutil":
+                guard args.contains("-p") || args.contains("-lint") else { return false }
+            default:
+                return false
+            }
+        }
+
+        return sawExecutable
     }
 
     /// Normalizes trailing digits in a file path (e.g. `_t396.sculta` → `_t<n>.sculta`) and flags numbered scratch/temp patterns
@@ -646,7 +931,9 @@ public struct AgentDoomLoopGuard: Sendable {
                 if isMutating {
                     let isSpecReadOnly = item.toolName == "sculta_3d"
                         && normArgs.lowercased().contains("\"action\":\"spec\"")
-                    if !isSpecReadOnly && !isNumberedScratchWrite {
+                    let isShellReadOnly = item.toolName == "run_command"
+                        && Self.isReadOnlyShellCommand(Self.extractCommandArgument(from: normArgs) ?? "")
+                    if !isSpecReadOnly && !isShellReadOnly && !isNumberedScratchWrite {
                         madeStateChangingProgress = true
                     }
                 } else if isReadOnlyMode && !seenSuccessfulKeys.contains(record.exactKey) {
@@ -654,6 +941,13 @@ public struct AgentDoomLoopGuard: Sendable {
                 }
                 seenSuccessfulKeys.insert(record.exactKey)
             }
+        }
+
+        if isReadOnlyMode {
+            consecutiveReadOnlyModeTurns += 1
+        } else {
+            consecutiveReadOnlyModeTurns = 0
+            hasIssuedReadOnlyModeNudge = false
         }
 
         if madeStateChangingProgress {
@@ -757,7 +1051,16 @@ public struct AgentDoomLoopGuard: Sendable {
             )
         }
 
-        // Count identical failing signatures within the last 6 calls.
+        // 3B. Read-only (`Plan`) mode runaway exploration breaker: hard-pause at 22 consecutive read-only turns.
+        if isReadOnlyMode && consecutiveReadOnlyModeTurns >= 22 {
+            return .halt(
+                reason: .noProgressHalted,
+                detail: "Completed \(consecutiveReadOnlyModeTurns) consecutive read-only turns without delivering a final plan or summary."
+            )
+        }
+
+        // Count identical failing signatures within the last 6 calls, and interleaved identical
+        // non-failing calls within the rolling 12-call window (catches 2-calls-per-turn A/B loops).
         let recentSix = window.suffix(6)
         var maxFailingInSix = 0
         var failingSignatureRecord: CallRecord?
@@ -766,11 +1069,16 @@ public struct AgentDoomLoopGuard: Sendable {
             maxFailingInSix = count
             failingSignatureRecord = latest
         }
+        let identicalSuccessInWindow = latest.isError
+            ? 0
+            : window.filter { $0.exactKey == latest.exactKey }.count
 
-        // 4A. Recovery nudge on 3 consecutive identical calls/errors OR 4 identical failing signatures in the last 6 calls.
+        // 4A. Recovery nudge on 3 consecutive identical calls/errors, 3 identical non-failing calls
+        //     in the recent 12-call window (even interleaved), OR 4 identical failing signatures in the last 6 calls.
         let hitThreeConsecutive = consecutiveIdentical == 3
+        let hitThreeInterleavedSuccess = !latest.isError && identicalSuccessInWindow >= 3
         let hitFourInSixFailing = maxFailingInSix >= 4 && failingSignatureRecord != nil
-        if (hitThreeConsecutive || hitFourInSixFailing) && lastNudgedExactKey != latest.exactKey {
+        if (hitThreeConsecutive || hitThreeInterleavedSuccess || hitFourInSixFailing) && lastNudgedExactKey != latest.exactKey {
             hasNudged = true
             lastNudgedExactKey = latest.exactKey
             turnsWithoutProgressAfterNudge = 0
@@ -860,7 +1168,18 @@ public struct AgentDoomLoopGuard: Sendable {
             let notice = "No file writes or forward progress after 10 turns — steering agent to act or wrap up"
             let prompt = """
             Recovery nudge: you have completed 10 consecutive turns with zero successful file writes or edits.
-            Stop spinning on repeated reads or failed calls — apply your concrete changes using `write_file` or `edit_file` now, or clearly summarize what is blocking you.
+            Stop spinning on repeated reads, shell inspections, or failed calls — either apply your concrete changes using `write_file` or `edit_file` now, OR if this is an audit/analysis/review task (or you already have enough evidence), stop running inspection commands and synthesize your complete final answer now.
+            """
+            return .nudge(notice: notice, prompt: prompt)
+        }
+
+        // 5B. Read-only (`Plan`) mode wrap-up nudge at 16 consecutive read-only turns.
+        if isReadOnlyMode && !hasIssuedReadOnlyModeNudge && consecutiveReadOnlyModeTurns == 16 {
+            hasIssuedReadOnlyModeNudge = true
+            let notice = "16 consecutive read-only turns — steering agent to synthesize its final answer"
+            let prompt = """
+            Wrap-up nudge: you have completed 16 read-only exploration turns.
+            Stop issuing further read-only inspection calls and deliver your complete plan, audit, or analysis based on the evidence you already gathered.
             """
             return .nudge(notice: notice, prompt: prompt)
         }

@@ -4,6 +4,14 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.5] - 2026-12-27 (Build 21)
+
+### Fixed
+- **Read-only `run_command` spin-loop detection (`AgentDoomLoopGuard` in `LocalAgentLoopRunner`):**
+  - Added conservative shell inspection classification (`isReadOnlyShellCommand(_:)`) so read-only `run_command` calls (`ls`, `find`, `cat`, `grep`, `sed -n`, `curl` GET/HEAD, `tar -t`/`-O`, read-only `sqlite3`, `git status`/`diff`/`log`, `dig`, `nc`, `lsof`, `openssl s_client`) no longer falsely reset `consecutiveNoProgressTurns` while real build/test/edit commands (`swift test`, `npm run build`, `git commit`, `sed -i`, file redirections) continue counting as forward progress.
+  - Added interleaved non-failing duplicate detection inside the 12-call rolling window to catch 2-calls-per-turn A/B inspection loops on Turn 3.
+  - Added a read-only (`Plan`) mode wrap-up guard (nudge at 16 consecutive read-only turns, pause at 22) and clarified the 10-turn wrap-up nudge so audit/analysis tasks stop exploring and deliver their complete final report instead of looping indefinitely.
+
 ## [2.3.4] - 2026-12-27 (Build 20)
 
 ### Improved
