@@ -655,4 +655,122 @@ struct Phase1StudioHardeningTests {
         #expect(loaded[0].summary.filesWrittenByCoder == ["web/plate3d.js"])
         #expect(loaded[1].summary.filesWrittenByCoder == ["backend/app.py"])
     }
+
+    @Test func shouldPersistShowReasoningSettingAndDecodeLegacyJSONAsFalse() throws {
+        let legacyJSON = Data(#"{"localThinkingEffort":"high","autoApproveReadOnly":true}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(StudioPersistedSettings.self, from: legacyJSON)
+        #expect(decodedLegacy.showReasoning == false)
+
+        let suite = "com.maiachat.tests.showReasoning.\(UUID().uuidString)"
+        let store = StudioPersistedSettingsStore(suiteName: suite)
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        let saved = StudioPersistedSettings(showReasoning: true)
+        store.save(saved)
+        let reloaded = try #require(StudioPersistedSettingsStore(suiteName: suite).load())
+        #expect(reloaded.showReasoning == true)
+    }
+
+    @Test func shouldPreserveEarlierNarratedTurnsAndReasoningInCompletedTranscriptAfterMidRunCompaction() async throws {
+        let workspace = FileManager.default.temporaryDirectory
+            .appending(path: "maiachat-transcript-preserve-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        try Data(String(repeating: "export const line = 'audit payload data';\n", count: 250).utf8)
+            .write(to: workspace.appending(path: "audit.ts"))
+
+        final class RequestRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var bodies: [String] = []
+            func append(_ body: String) -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                bodies.append(body)
+                return bodies.count
+            }
+        }
+        let recorder = RequestRecorder()
+
+        let server = try StubHTTPServer { _, body in
+            let turn = recorder.append(body)
+            if turn == 1 {
+                let sse = [
+                    #"data: {"choices":[{"delta":{"reasoning_content":"Step 1 reasoning about deployment config."}}]}"#,
+                    #"data: {"choices":[{"delta":{"content":"Let me pull the deployment config."}}]}"#,
+                    #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_audit","function":{"name":"read_file","arguments":"{\"path\":\"audit.ts\"}"}}]}}]}"#,
+                    #"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1850,"completion_tokens":45,"total_tokens":1895}}"#,
+                    "data: [DONE]",
+                ].joined(separator: "\n") + "\n"
+                return (200, "text/event-stream", sse)
+            } else {
+                let sse = [
+                    #"data: {"choices":[{"delta":{"reasoning_content":"Final audit synthesis."}}]}"#,
+                    #"data: {"choices":[{"delta":{"content":"Audit complete: no critical flaws found."}}]}"#,
+                    #"data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":600,"completion_tokens":30,"total_tokens":630}}"#,
+                    "data: [DONE]",
+                ].joined(separator: "\n") + "\n"
+                return (200, "text/event-stream", sse)
+            }
+        }
+        defer { server.stop() }
+
+        let endpoint = LocalEndpointConfig(
+            engineID: .omlx,
+            baseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
+            dialect: .openAI,
+            modelID: "deepseek-test"
+        )
+
+        var history: [LocalChatMessage] = [
+            LocalChatMessage(role: .user, content: "Run a security audit"),
+        ]
+        for i in 1...6 {
+            let callID = "hist_call_\(i)"
+            history.append(LocalChatMessage(
+                role: .assistant,
+                content: "Let me check area \(i).",
+                reasoning: "Reasoning for area \(i)",
+                toolCalls: [LocalToolCall(id: callID, name: "read_file", argumentsJSON: #"{"path":"audit.ts"}"#)]
+            ))
+            history.append(LocalChatMessage(
+                role: .tool,
+                content: String(repeating: "HIST_PAYLOAD_\(i)_DATA ", count: 220),
+                toolCallID: callID,
+                toolName: "read_file"
+            ))
+        }
+
+        let runner = LocalAgentLoopRunner()
+        let config = AgentLoopConfiguration(
+            mode: .agent,
+            workspaceURL: workspace,
+            routing: HybridRoutingConfig(primaryLocal: endpoint),
+            maxIterations: 4,
+            approvalPolicy: .fullAccess,
+            activeContextLimitTokens: 2_000
+        )
+
+        let stream = await runner.run(prompt: "Finish the audit", history: history, configuration: config)
+        var completedMessages: [LocalChatMessage] = []
+        for await event in stream {
+            if case .completed(_, _, let msgs, _) = event {
+                completedMessages = msgs
+            }
+        }
+
+        // LLM prompt on turn 2 MUST still have been compacted proactively
+        #expect(recorder.bodies.count == 2)
+        #expect(recorder.bodies[1].contains("[Context compacted:"))
+
+        // Completed user-facing transcript MUST retain every earlier narrated turn and its reasoning
+        let assistantContents = completedMessages.filter { $0.role == .assistant }.map(\.content)
+        #expect(assistantContents.contains("Let me check area 1."))
+        #expect(assistantContents.contains("Let me pull the deployment config."))
+        #expect(assistantContents.contains("Audit complete: no critical flaws found."))
+        let firstAreaMsg = try #require(completedMessages.first { $0.content == "Let me check area 1." })
+        #expect(firstAreaMsg.reasoning == "Reasoning for area 1")
+        // Synthetic compaction notice must NOT leak into the user-visible transcript
+        #expect(!completedMessages.contains { $0.content.hasPrefix("[Context compacted:") })
+    }
 }

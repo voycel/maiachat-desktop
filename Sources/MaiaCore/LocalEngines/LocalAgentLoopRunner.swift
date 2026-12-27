@@ -1308,6 +1308,9 @@ public actor LocalAgentLoopRunner {
     ) async {
         var conversation = history
         conversation.append(LocalChatMessage(role: .user, content: prompt))
+        // Uncompacted user-facing transcript so mid-run context compaction never erases earlier
+        // progress narration ("Let me check…") or reasoning from the completed thread.
+        var transcript = conversation
 
         let availableTools = Self.tools(
             for: configuration.mode,
@@ -1416,6 +1419,7 @@ public actor LocalAgentLoopRunner {
                 telemetry: turnResult.telemetry
             )
             conversation.append(assistantMsg)
+            transcript.append(assistantMsg)
             continuation.yield(.assistantTurnCompleted(assistantMsg))
 
             if !turnResult.toolCalls.isEmpty {
@@ -1450,12 +1454,14 @@ public actor LocalAgentLoopRunner {
                             completedFiles.append(path)
                         }
                     }
-                    conversation.append(LocalChatMessage(
+                    let toolMsg = LocalChatMessage(
                         role: .tool,
                         content: output,
                         toolCallID: call.id,
                         toolName: call.name
-                    ))
+                    )
+                    conversation.append(toolMsg)
+                    transcript.append(toolMsg)
                 }
 
                 switch doomGuard.recordTurn(results: turnToolResults, isReadOnlyMode: configuration.mode == .plan) {
@@ -1484,12 +1490,13 @@ public actor LocalAgentLoopRunner {
                         telemetry: lastTelemetry
                     )
                     conversation.append(pauseMsg)
+                    transcript.append(pauseMsg)
                     continuation.yield(.assistantTurnCompleted(pauseMsg))
                     continuation.yield(.paused(reason: stopReason, summary: stopSummary, iterations: iteration))
                     continuation.yield(.completed(
                         finalText: stopSummary,
                         iterations: iteration,
-                        messages: conversation,
+                        messages: transcript,
                         telemetry: lastTelemetry
                     ))
                     continuation.finish()
@@ -1540,7 +1547,7 @@ public actor LocalAgentLoopRunner {
             continuation.yield(.completed(
                 finalText: lastText,
                 iterations: iteration,
-                messages: conversation,
+                messages: transcript,
                 telemetry: lastTelemetry
             ))
             continuation.finish()
@@ -1576,12 +1583,13 @@ public actor LocalAgentLoopRunner {
             telemetry: lastTelemetry
         )
         conversation.append(pauseMsg)
+        transcript.append(pauseMsg)
         continuation.yield(.assistantTurnCompleted(pauseMsg))
         continuation.yield(.paused(reason: stopReason, summary: pauseSummary, iterations: hardCeiling))
         continuation.yield(.completed(
             finalText: combinedFinalText,
             iterations: hardCeiling,
-            messages: conversation,
+            messages: transcript,
             telemetry: lastTelemetry
         ))
         continuation.finish()

@@ -37,6 +37,7 @@ struct WorkspaceStudioView: View {
     @ViewState private var dismissedArchonOfferSessionIDs: Set<String> = []
     @ViewState private var dragStartInspectorWidth: Double?
     @ViewState private var hoveringResizeDivider = false
+    @ViewState private var liveReasoningExpanded = false
     @FocusState private var composerFocused: Bool
     @FocusState private var terminalInputFocused: Bool
 
@@ -108,6 +109,7 @@ struct WorkspaceStudioView: View {
                 .environment(app)
         }
         .task {
+            liveReasoningExpanded = store.showReasoning
             await store.bootstrap(engineStore: engineStore)
             store.configureScheduler(app: app)
             store.syncActiveContextLimit(from: engineStore)
@@ -132,6 +134,9 @@ struct WorkspaceStudioView: View {
         }
         .onChange(of: store.diffStaged) { _, _ in
             Task { await store.refreshDiff() }
+        }
+        .onChange(of: store.showReasoning) { _, show in
+            liveReasoningExpanded = show
         }
     }
 
@@ -643,6 +648,38 @@ struct WorkspaceStudioView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .help("Control local model reasoning budget (Off skips <think> chains for fast edits)")
             }
+
+            // Show/Hide Model Reasoning Toggle across live and completed turns
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    store.showReasoning.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: store.showReasoning ? "eye" : "eye.slash")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(store.showReasoning ? Theme.accentInk : Theme.textMuted)
+                    Text("Reasoning")
+                        .font(.system(size: 11.5, weight: store.showReasoning ? .medium : .regular))
+                        .foregroundStyle(store.showReasoning ? Theme.textPrimary : Theme.textSecondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    store.showReasoning ? Theme.accentSubtle : Theme.raisedBackground,
+                    in: RoundedRectangle(cornerRadius: Theme.chipRadius)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.chipRadius)
+                        .strokeBorder(store.showReasoning ? Theme.accent.opacity(0.45) : Theme.hairline, lineWidth: 0.75)
+                )
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(.plain)
+            .help(store.showReasoning
+                ? "Reasoning is expanded across live and completed turns (click to collapse by default)"
+                : "Show model reasoning across live and completed turns")
 
             // Agent Loop & Dual-Role Orchestrator Settings Popover
             Button {
@@ -2015,91 +2052,13 @@ struct WorkspaceStudioView: View {
         .controlSize(.regular)
     }
 
-    private enum StudioMessageStreamEntry: Identifiable {
-        case single(LocalChatMessage)
-        case toolPhaseGroup(id: String, roleLabel: String, messages: [LocalChatMessage])
-        case compactionCheckpoint(CompactionResult)
-
-        var id: String {
-            switch self {
-            case .single(let msg): msg.id
-            case .toolPhaseGroup(let id, _, _): id
-            case .compactionCheckpoint(let result): "compact-\(result.id)"
-            }
-        }
-    }
-
     private var groupedMessageEntries: [StudioMessageStreamEntry] {
-        let visible = store.messages.filter { $0.role != .system && $0.role != .tool }
-        var entries: [StudioMessageStreamEntry] = []
-        var runBuffer: [LocalChatMessage] = []
-        var bufferRoleLabel = ""
-
-        let checkpointsByBoundaryID: [String: CompactionResult] = Dictionary(
-            store.compactionHistory.compactMap { result in
-                guard let boundary = result.compactedUpToMessageID else { return nil }
-                return (boundary, result)
-            },
-            uniquingKeysWith: { _, newer in newer }
+        StudioMessageStreamGrouper.group(
+            messages: store.messages,
+            compactionHistory: store.compactionHistory,
+            activeCompactionResult: store.activeCompactionResult,
+            showReasoning: store.showReasoning
         )
-        var emittedCheckpointIDs = Set<String>()
-
-        func flushBuffer() {
-            guard !runBuffer.isEmpty else { return }
-            if runBuffer.count >= 3, let first = runBuffer.first {
-                entries.append(.toolPhaseGroup(
-                    id: "tool-group-\(first.id)",
-                    roleLabel: bufferRoleLabel,
-                    messages: runBuffer
-                ))
-            } else {
-                for m in runBuffer {
-                    entries.append(.single(m))
-                }
-            }
-            for m in runBuffer {
-                if let cp = checkpointsByBoundaryID[m.id], emittedCheckpointIDs.insert(cp.id).inserted {
-                    entries.append(.compactionCheckpoint(cp))
-                }
-            }
-            runBuffer = []
-            bufferRoleLabel = ""
-        }
-
-        for msg in visible {
-            let roleInfo = parseAuthorRole(for: msg)
-            let hasToolCalls = !(msg.toolCalls ?? []).isEmpty
-            let isCollapsibleToolTurn = msg.role == .assistant
-                && roleInfo.role != "Orchestrator"
-                && hasToolCalls
-
-            if isCollapsibleToolTurn {
-                let label: String = {
-                    if let role = roleInfo.role {
-                        return role == "Coder" ? "Local Coder" : role
-                    }
-                    return roleInfo.routeLabel
-                }()
-                if !runBuffer.isEmpty && label != bufferRoleLabel {
-                    flushBuffer()
-                }
-                bufferRoleLabel = label
-                runBuffer.append(msg)
-            } else {
-                flushBuffer()
-                entries.append(.single(msg))
-                if let cp = checkpointsByBoundaryID[msg.id], emittedCheckpointIDs.insert(cp.id).inserted {
-                    entries.append(.compactionCheckpoint(cp))
-                }
-            }
-        }
-        flushBuffer()
-
-        // If a compaction checkpoint's boundary was a hidden `.tool` message, surface the latest active checkpoint cleanly.
-        if let activeCP = store.activeCompactionResult, !emittedCheckpointIDs.contains(activeCP.id) {
-            entries.append(.compactionCheckpoint(activeCP))
-        }
-        return entries
     }
 
     private var messageStream: some View {
@@ -2222,7 +2181,9 @@ struct WorkspaceStudioView: View {
                 }
             }
         } else {
-            let roleInfo = parseAuthorRole(for: msg)
+            let roleInfo = StudioMessageStreamGrouper.parseAuthorRole(for: msg)
+            let toolBadges = StudioMessageStreamGrouper.summarizeToolCalls(msg.toolCalls ?? [])
+            let isIntermediateToolTurn = !toolBadges.isEmpty && roleInfo.role != "Orchestrator"
             VStack(alignment: .leading, spacing: Theme.space2) {
                 HStack(spacing: 6) {
                     if let roleName = roleInfo.role {
@@ -2233,30 +2194,31 @@ struct WorkspaceStudioView: View {
                             border: (roleName == "Orchestrator" ? palette.accent : palette.done).opacity(0.32)
                         )
                     } else {
-                        StatusDot(color: palette.accent, size: 6)
+                        StatusDot(color: isIntermediateToolTurn ? palette.done : palette.accent, size: 6)
                     }
                     Text(roleInfo.routeLabel)
                         .font(store.uiFont(12, weight: .medium))
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
+                    if isIntermediateToolTurn && toolBadges.count <= 2 {
+                        Spacer(minLength: 4)
+                        ForEach(toolBadges) { badge in
+                            StudioTag(text: badge.label, monospaced: true)
+                        }
+                    }
                 }
 
                 if let reasoning = msg.reasoning, !reasoning.isEmpty {
-                    DisclosureGroup("Reasoning") {
-                        Text(reasoning)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.textSecondary)
-                            .textSelection(.enabled)
-                            .padding(.top, 4)
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.textMuted)
+                    StudioReasoningDisclosure(
+                        reasoning: reasoning,
+                        defaultExpanded: store.showReasoning
+                    )
                 }
 
-                if let calls = msg.toolCalls, !calls.isEmpty {
+                if !toolBadges.isEmpty && (!isIntermediateToolTurn || toolBadges.count > 2) {
                     WrappingTagLayout(spacing: 6) {
-                        ForEach(calls) { call in
-                            StudioTag(text: call.name, monospaced: true)
+                        ForEach(toolBadges) { badge in
+                            StudioTag(text: badge.label, monospaced: true)
                         }
                     }
                 }
@@ -2281,37 +2243,12 @@ struct WorkspaceStudioView: View {
                 }
             }
             .studioCard(
-                padding: Theme.space4,
+                padding: isIntermediateToolTurn ? Theme.space3 : Theme.space4,
                 cornerRadius: Theme.cardRadius,
                 background: palette.cardBackground,
                 border: roleInfo.role == "Orchestrator" ? palette.accent.opacity(0.35) : palette.hairline
             )
         }
-    }
-
-    private func parseAuthorRole(for msg: LocalChatMessage) -> (role: String?, routeLabel: String) {
-        if let author = msg.authorLabel, !author.isEmpty {
-            if author.hasPrefix("Orchestrator · ") {
-                return ("Orchestrator", String(author.dropFirst("Orchestrator · ".count)))
-            }
-            if author == "Orchestrator" {
-                return ("Orchestrator", msg.telemetry?.modelID ?? "Orchestrator")
-            }
-            if author.hasPrefix("Coder · ") {
-                return ("Coder", String(author.dropFirst("Coder · ".count)))
-            }
-            if author == "Coder" {
-                return ("Coder", msg.telemetry?.modelID ?? "Coder")
-            }
-            return (nil, author)
-        }
-        if let engineID = msg.telemetry?.engineID {
-            let name = EngineDescriptor.descriptor(for: engineID).displayName
-            if let model = msg.telemetry?.modelID { return (nil, "\(name) · \(model)") }
-            return (nil, name)
-        }
-        if let model = msg.telemetry?.modelID { return (nil, model) }
-        return (nil, "Assistant")
     }
 
     private var activeStepLabel: String {
@@ -2400,13 +2337,10 @@ struct WorkspaceStudioView: View {
             }
 
             if !store.streamingReasoning.isEmpty {
-                DisclosureGroup("Reasoning") {
-                    Text(store.streamingReasoning)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textMuted)
+                StudioLiveReasoningDisclosure(
+                    reasoning: store.streamingReasoning,
+                    isExpanded: $liveReasoningExpanded
+                )
             }
 
             if !store.streamingText.isEmpty {
@@ -3844,6 +3778,90 @@ private struct CreateWorktreeSheet: View {
                 self.error = error.localizedDescription
             }
             busy = false
+        }
+    }
+}
+
+/// Expandable reasoning block for completed turns that syncs with the studio-wide `showReasoning`
+/// preference while still allowing independent per-message expand/collapse.
+private struct StudioReasoningDisclosure: View {
+    let reasoning: String
+    let defaultExpanded: Bool
+
+    @ViewState private var expanded: Bool
+
+    init(reasoning: String, defaultExpanded: Bool) {
+        self.reasoning = reasoning
+        self.defaultExpanded = defaultExpanded
+        self._expanded = State(initialValue: defaultExpanded)
+    }
+
+    var body: some View {
+        StudioReasoningDisclosureBody(
+            title: "Reasoning",
+            reasoning: reasoning,
+            isExpanded: $expanded
+        )
+        .onChange(of: defaultExpanded) { _, newValue in
+            withAnimation(.easeOut(duration: 0.14)) {
+                expanded = newValue
+            }
+        }
+    }
+}
+
+/// Live streaming reasoning block bound to view-level state so opening it persists across turns.
+private struct StudioLiveReasoningDisclosure: View {
+    let reasoning: String
+    @Binding var isExpanded: Bool
+
+    var body: some View {
+        StudioReasoningDisclosureBody(
+            title: "Reasoning",
+            reasoning: reasoning,
+            isExpanded: $isExpanded
+        )
+    }
+}
+
+private struct StudioReasoningDisclosureBody: View {
+    let title: String
+    let reasoning: String
+    @Binding var isExpanded: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(title)
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(Theme.textMuted)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                HStack(alignment: .top, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Theme.hairlineStrong)
+                        .frame(width: 2)
+                    Text(reasoning)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textSecondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 8)
+                .background(Theme.raisedBackground.opacity(0.65), in: RoundedRectangle(cornerRadius: Theme.chipRadius))
+            }
         }
     }
 }

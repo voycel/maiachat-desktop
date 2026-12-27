@@ -475,6 +475,9 @@ final class WorkspaceStudioStore {
     var localThinkingEffort: LocalThinkingEffort = .auto {
         didSet { persistStudioSettings() }
     }
+    var showReasoning: Bool = false {
+        didSet { persistStudioSettings() }
+    }
 
     var executionMode: HybridExecutionMode = .single {
         didSet {
@@ -1059,6 +1062,7 @@ final class WorkspaceStudioStore {
             )
             claudeCLIEffort = saved.orchestratorEffort
             localThinkingEffort = saved.localThinkingEffort
+            showReasoning = saved.showReasoning
             verificationCommand = saved.verificationCommand
             turnLimit = saved.turnLimit
             maxReviewRounds = saved.maxReviewRounds
@@ -1144,6 +1148,7 @@ final class WorkspaceStudioStore {
             fallbackOrchestratorModelID: fallback?.modelID,
             fallbackOrchestratorLabel: fallback?.label,
             localThinkingEffort: localThinkingEffort,
+            showReasoning: showReasoning,
             verificationCommand: verificationCommand,
             maxCoderIterations: turnLimit.fixedLimit ?? 32,
             turnLimit: turnLimit,

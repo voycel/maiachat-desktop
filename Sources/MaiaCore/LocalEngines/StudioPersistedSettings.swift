@@ -365,6 +365,8 @@ public struct StudioPersistedSettings: Codable, Hashable, Sendable {
     public var fallbackOrchestratorModelID: String?
     public var fallbackOrchestratorLabel: String?
     public var localThinkingEffort: LocalThinkingEffort
+    /// When true, expands model reasoning blocks across live streaming and completed Code Studio turns.
+    public var showReasoning: Bool
     public var verificationCommand: String
     public var maxCoderIterations: Int
     /// Turn-limit policy for local agent & swarm worker runs (defaults to `.untilDone`).
@@ -414,6 +416,7 @@ public struct StudioPersistedSettings: Codable, Hashable, Sendable {
         fallbackOrchestratorModelID: String? = nil,
         fallbackOrchestratorLabel: String? = nil,
         localThinkingEffort: LocalThinkingEffort = .auto,
+        showReasoning: Bool = false,
         verificationCommand: String = "",
         maxCoderIterations: Int = 8,
         turnLimit: AgentTurnLimit = .untilDone,
@@ -449,6 +452,7 @@ public struct StudioPersistedSettings: Codable, Hashable, Sendable {
         self.fallbackOrchestratorModelID = fallbackOrchestratorModelID
         self.fallbackOrchestratorLabel = fallbackOrchestratorLabel
         self.localThinkingEffort = localThinkingEffort
+        self.showReasoning = showReasoning
         self.verificationCommand = verificationCommand
         self.maxCoderIterations = min(60, max(1, maxCoderIterations))
         self.turnLimit = turnLimit
@@ -521,6 +525,7 @@ public struct StudioPersistedSettings: Codable, Hashable, Sendable {
         case fallbackOrchestratorModelID
         case fallbackOrchestratorLabel
         case localThinkingEffort
+        case showReasoning
         case verificationCommand
         case maxCoderIterations
         case turnLimit
@@ -560,6 +565,7 @@ public struct StudioPersistedSettings: Codable, Hashable, Sendable {
         self.fallbackOrchestratorModelID = try c.decodeIfPresent(String.self, forKey: .fallbackOrchestratorModelID)
         self.fallbackOrchestratorLabel = try c.decodeIfPresent(String.self, forKey: .fallbackOrchestratorLabel)
         self.localThinkingEffort = try c.decodeIfPresent(LocalThinkingEffort.self, forKey: .localThinkingEffort) ?? .auto
+        self.showReasoning = try c.decodeIfPresent(Bool.self, forKey: .showReasoning) ?? false
         self.verificationCommand = try c.decodeIfPresent(String.self, forKey: .verificationCommand) ?? ""
         let rawIters = try c.decodeIfPresent(Int.self, forKey: .maxCoderIterations) ?? 8
         self.maxCoderIterations = min(60, max(1, rawIters))

@@ -4,6 +4,16 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.4] - 2026-12-27 (Build 20)
+
+### Improved
+- **Persistent agent progress narration in Code Studio (`StudioMessageStreamGrouper`, `WorkspaceStudioView`, `LocalAgentLoopRunner`):**
+  - Assistant turns that include user-facing progress narration (such as *"Let me pull..."*, *"Let me check..."*, *"Let me review..."*) are no longer swallowed into collapsed `StudioToolPhaseGroupView` pills after 3 turns — they stay visible in chronological order as the chat scrolls down so you always have the full picture of what the agent did, while raw shell commands and file contents remain hidden (showing only compact deduplicated tool-name chips such as `read_file ×3`).
+  - Only consecutive silent tool-only turns (empty narrative, and reasoning hidden or empty) collapse into a quiet phase summary pill.
+  - Preserved the full uncompacted user-facing transcript (all earlier narration turns and reasoning) in `LocalAgentLoopRunner` even when mid-run context compaction triggers during long audits.
+- **Persistent Reasoning visibility toggle (`WorkspaceStudioStore`, `StudioPersistedSettings`, `WorkspaceStudioView`):**
+  - Added a 1-click **Reasoning** visibility toggle (`showReasoning`, persisted across restarts) in the Code Studio toolbar so model reasoning can stay expanded across both live streaming turns and completed message cards (with per-turn expand/collapse still supported, and manually expanded live reasoning staying open across turns).
+
 ## [2.3.3] - 2026-12-27 (Build 19)
 
 ### Fixed
