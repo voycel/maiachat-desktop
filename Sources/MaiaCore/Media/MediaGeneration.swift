@@ -254,12 +254,22 @@ public struct MediaLibrary: Sendable {
     public func movie(_ id: UUID) -> URL { root.appending(path: id.uuidString + ".mp4") }
     public func file(_ asset: MediaAsset) -> URL { asset.settings.video == nil ? image(asset.id) : movie(asset.id) }
     private func metadata(_ id: UUID) -> URL { root.appending(path: id.uuidString + ".json") }
-    public func read() -> [MediaAsset] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+    public func read(pruneOrphans: Bool = true) -> [MediaAsset] {
+        let fm = FileManager.default
+        let files = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return files.compactMap { file -> MediaAsset? in
             guard file.pathExtension == "json", let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
                   let data = try? Data(contentsOf: file), let asset = try? JSONDecoder().decode(MediaAsset.self, from: data),
-                  asset.id == id, FileManager.default.isReadableFile(atPath: self.file(asset).path) else { return nil }
+                  asset.id == id else { return nil }
+            guard fm.isReadableFile(atPath: self.file(asset).path) else {
+                if pruneOrphans {
+                    try? fm.removeItem(at: file)
+                    if asset.settings.video != nil, fm.fileExists(atPath: self.image(id).path) {
+                        try? fm.removeItem(at: self.image(id))
+                    }
+                }
+                return nil
+            }
             return asset
         }.sorted { $0.date > $1.date }
     }
@@ -297,9 +307,10 @@ public struct MediaLibrary: Sendable {
     }
 
     func delete(_ id: UUID) throws {
-        if FileManager.default.fileExists(atPath: movie(id).path) { try FileManager.default.removeItem(at: movie(id)) }
-        try FileManager.default.removeItem(at: image(id))
-        try FileManager.default.removeItem(at: metadata(id))
+        let fm = FileManager.default
+        if fm.fileExists(atPath: movie(id).path) { try fm.removeItem(at: movie(id)) }
+        if fm.fileExists(atPath: image(id).path) { try fm.removeItem(at: image(id)) }
+        if fm.fileExists(atPath: metadata(id).path) { try fm.removeItem(at: metadata(id)) }
     }
 }
 
@@ -445,21 +456,42 @@ public struct MediaJob: Identifiable, Codable, Sendable {
         }
     }
 
-    public func reload() { assets = library.read() }
+    public func reload() {
+        let fm = FileManager.default
+        assets = library.read(pruneOrphans: true)
+        // If the Library folder (or its .jobs.json journal) was deleted externally in Finder,
+        // clear finished queue history too while preserving any actively running/queued job.
+        if !jobs.isEmpty && (!fm.fileExists(atPath: library.root.path) || !fm.fileExists(atPath: journal.path)) {
+            jobs.removeAll { ![.queued, .running].contains($0.state) }
+        }
+    }
+
     public func delete(_ id: UUID) throws {
-        guard let asset = assets.first(where: { $0.id == id }) else { return }
-        try library.delete(id)
-        assets.removeAll { $0.id == id }
-        jobs.removeAll { $0.id == id }
+        try deleteMany([id])
+    }
+
+    /// Batch-deletes multiple Library assets (and their metadata / unreferenced private API copies) from disk.
+    public func deleteMany(_ ids: Set<UUID>) throws {
+        guard !ids.isEmpty else { return }
+        let matched = assets.filter { ids.contains($0.id) }
+        guard !matched.isEmpty else { return }
+        let refs = matched.compactMap(\.settings.reference)
+        for asset in matched {
+            try library.delete(asset.id)
+        }
+        assets.removeAll { ids.contains($0.id) }
+        jobs.removeAll { ids.contains($0.id) }
         persist()
         // Only the private, re-encoded API copy belongs to the Library. A picked
         // image remains the user's file, and reused settings can share a copy.
-        if let ref = asset.settings.reference,
-           ref.deletingLastPathComponent().standardizedFileURL.path == library.root.appending(path: ".references").standardizedFileURL.path,
-           ref.pathExtension == "png", UUID(uuidString: ref.deletingPathExtension().lastPathComponent) != nil,
-           !jobs.contains(where: { $0.request.settings.reference == ref }),
-           !assets.contains(where: { $0.settings.reference == ref }) {
-            try? FileManager.default.removeItem(at: ref)
+        let privateRefDir = library.root.appending(path: ".references").standardizedFileURL.path
+        for ref in Set(refs) {
+            if ref.deletingLastPathComponent().standardizedFileURL.path == privateRefDir,
+               ref.pathExtension == "png", UUID(uuidString: ref.deletingPathExtension().lastPathComponent) != nil,
+               !jobs.contains(where: { $0.request.settings.reference == ref }),
+               !assets.contains(where: { $0.settings.reference == ref }) {
+                try? FileManager.default.removeItem(at: ref)
+            }
         }
     }
 

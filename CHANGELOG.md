@@ -4,6 +4,19 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.10] - 2026-12-28 (Build 26)
+
+### Added
+- **Multi-Select & Batch Delete in Media Studio Library (`MediaGeneration`, `MediaStudioView`):**
+  - Added **Select** mode with checkbox overlays on every Library thumbnail, **All** / **None** quick toggles, `⌘`-click multi-select, `⇧`-click range selection, and confirmation-gated **Delete Selected (N)** backed by `MediaJobQueue.deleteMany(_:)` so whole project batches delete from disk in one step.
+  - Added a dedicated **Refresh (`↻`)** button inside the Library header.
+
+### Fixed
+- **Automatic Library Sync, Orphan Cleanup & Missing-File Deletion (`MediaGeneration`, `MediaStudioView`):**
+  - Library now reloads automatically from disk when opening or switching Media Studio tabs, clicking either **Refresh (`↻`)** button, or returning focus to MaiaChat after deleting files or the Library folder in Finder — immediately clearing stale placeholders.
+  - `MediaLibrary.read(pruneOrphans: true)` automatically removes orphaned `<uuid>.json` metadata files (and orphaned video poster thumbnails) when the underlying `.png`/`.mp4` was deleted externally, and `MediaJobQueue.reload()` clears finished queue history if the Library folder itself was deleted.
+  - `MediaLibrary.delete(_:)` now handles already-missing `.png`/`.mp4` files gracefully without failing.
+
 ## [2.3.9] - 2026-12-28 (Build 25)
 
 ### Added

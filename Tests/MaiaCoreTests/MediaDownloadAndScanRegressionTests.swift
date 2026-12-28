@@ -639,4 +639,79 @@ struct MediaDownloadAndScanRegressionTests {
         #expect(queue.assets.contains { $0.id == completedID })
         #expect(FileManager.default.fileExists(atPath: library.image(completedID).path))
     }
+
+    @MainActor
+    @Test func libraryReloadPrunesOrphansHandlesFolderDeletionAndSupportsBatchDelete() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "media-library-sync-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let modelDir = "images/Z-Image-Turbo"
+        try put(root, "\(modelDir)/transformer/0.safetensors")
+        try put(root, "\(modelDir)/text_encoder/0.safetensors")
+        try put(root, "\(modelDir)/vae/0.safetensors")
+        try put(root, "\(modelDir)/tokenizer/tokenizer.json", "{}")
+        let model = try #require(
+            MediaModelScanner(roots: [root.appending(path: "images")], commands: ["mflux-generate-z-image-turbo"], available: .max).scan().first
+        )
+
+        var settings = MediaSettings()
+        settings.prompt = "A cobalt vase"
+        settings.seed = 7
+        let request = try MediaRequest(model: model, settings: settings, commands: ["mflux-generate-z-image-turbo": URL(filePath: "/usr/bin/false")])
+
+        let library = MediaLibrary(root: root.appending(path: "library"))
+        let queue = MediaJobQueue(library: library, coordinator: .init(), activeLLM: { false }, available: { .max }) { _, url, _ in
+            let ctx = try #require(CGContext(
+                data: nil, width: 512, height: 512, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            let cgImage = try #require(ctx.makeImage())
+            let dst = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dst, cgImage, nil)
+            #expect(CGImageDestinationFinalize(dst))
+        }
+
+        // Generate 4 images
+        var ids = [UUID]()
+        for _ in 0..<4 {
+            let id = queue.enqueue(request)
+            ids.append(id)
+            for _ in 0..<200 where queue.jobs.first(where: { $0.id == id })?.state != .completed {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        #expect(queue.assets.count == 4)
+
+        // 1. Batch-delete 2 items via deleteMany(_:)
+        let batchToDelete: Set<UUID> = [ids[0], ids[1]]
+        try queue.deleteMany(batchToDelete)
+        #expect(queue.assets.count == 2)
+        #expect(!FileManager.default.fileExists(atPath: library.image(ids[0]).path))
+        #expect(!FileManager.default.fileExists(atPath: library.image(ids[1]).path))
+        #expect(FileManager.default.fileExists(atPath: library.image(ids[2]).path))
+
+        // 2. Externally delete ids[2]'s PNG in Finder (leaving its .json behind) -> reload() clears it AND prunes the orphan .json!
+        try FileManager.default.removeItem(at: library.image(ids[2]))
+        let orphanJSON = library.root.appending(path: ids[2].uuidString + ".json")
+        #expect(FileManager.default.fileExists(atPath: orphanJSON.path))
+        queue.reload()
+        #expect(queue.assets.map(\.id) == [ids[3]])
+        #expect(!FileManager.default.fileExists(atPath: orphanJSON.path))
+
+        // 3. Deleting an item whose PNG was already removed externally must not throw
+        try FileManager.default.removeItem(at: library.image(ids[3]))
+        try queue.delete(ids[3])
+        #expect(queue.assets.isEmpty)
+
+        // 4. Generate 1 more image, then delete the entire Library folder externally -> reload() clears assets AND finished jobs!
+        let id5 = queue.enqueue(request)
+        for _ in 0..<200 where queue.jobs.first(where: { $0.id == id5 })?.state != .completed {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(queue.assets.count == 1)
+        try FileManager.default.removeItem(at: library.root)
+        queue.reload()
+        #expect(queue.assets.isEmpty)
+        #expect(queue.jobs.isEmpty)
+    }
 }

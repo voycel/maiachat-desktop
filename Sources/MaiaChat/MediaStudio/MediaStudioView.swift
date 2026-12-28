@@ -11,6 +11,10 @@ struct MediaStudioView: View {
     @Bindable var store: MediaStudioStore
     @ViewState private var deleting: MediaAsset?
     @ViewState private var confirmClearAllQueue = false
+    @ViewState private var librarySelectionMode = false
+    @ViewState private var selectedLibraryIDs: Set<UUID> = []
+    @ViewState private var lastClickedLibraryID: UUID?
+    @ViewState private var confirmBulkDelete = false
     @FocusState private var promptFocused: Bool
     private var queue: MediaJobQueue { store.queue }
     private var clean: Bool { app.broadcastCleanMode }
@@ -61,8 +65,8 @@ struct MediaStudioView: View {
                 if store.scanning {
                     ProgressView().controlSize(.small).frame(width: 28)
                 } else {
-                    Button { store.scan() } label: { Image(systemName: "arrow.clockwise") }
-                        .help("Rescan local models and engines").accessibilityLabel("Rescan local models and engines")
+                    Button { syncLibraryFromDisk(); store.scan() } label: { Image(systemName: "arrow.clockwise") }
+                        .help("Rescan local models, engines, and Library files").accessibilityLabel("Rescan local models, engines, and Library files")
                 }
             }
             .controlSize(.large).padding(.horizontal, 24).padding(.vertical, 16)
@@ -80,7 +84,11 @@ struct MediaStudioView: View {
         }
         .background(Theme.windowBackground)
         .navigationTitle("Media Studio")
-        .onAppear { queue.reload(); store.scan() }
+        .onAppear { syncLibraryFromDisk(); store.scan() }
+        .onChange(of: store.tab) { _, _ in syncLibraryFromDisk() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            syncLibraryFromDisk()
+        }
         .sheet(isPresented: $store.showModelDownloader) {
             MediaModelDownloaderSheet(initialModality: store.downloaderModality, store: store)
                 .environment(app)
@@ -91,8 +99,35 @@ struct MediaStudioView: View {
         .confirmationDialog("Delete this item and its settings?", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { asset in
             Button("Delete", role: .destructive) {
-                do { try queue.delete(asset.id) } catch { store.error = "Unable to remove the item. Check the library folder." }
+                do {
+                    try queue.delete(asset.id)
+                    selectedLibraryIDs.remove(asset.id)
+                    if store.selectedAsset == asset.id { store.selectedAsset = queue.assets.first?.id }
+                } catch { store.error = "Unable to remove the item. Check the library folder." }
             }
+        }
+        .confirmationDialog(
+            "Delete \(selectedLibraryIDs.count) \(selectedLibraryIDs.count == 1 ? "item" : "items") from Library?",
+            isPresented: $confirmBulkDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete \(selectedLibraryIDs.count) \(selectedLibraryIDs.count == 1 ? "Item" : "Items")", role: .destructive) {
+                let idsToDelete = selectedLibraryIDs
+                do {
+                    try queue.deleteMany(idsToDelete)
+                    selectedLibraryIDs.subtract(idsToDelete)
+                    if queue.assets.isEmpty || selectedLibraryIDs.isEmpty {
+                        librarySelectionMode = false
+                    }
+                    if let current = store.selectedAsset, !queue.assets.contains(where: { $0.id == current }) {
+                        store.selectedAsset = queue.assets.first?.id
+                    }
+                } catch {
+                    store.error = "Unable to remove selected items. Check the library folder."
+                }
+            }
+        } message: {
+            Text("Permanently deletes the selected image/video files and their saved metadata from disk.")
         }
         .confirmationDialog(
             "Cancel active renders and clear the queue?",
@@ -443,25 +478,165 @@ struct MediaStudioView: View {
         .shadow(color: compactOverlay ? .black.opacity(0.18) : .clear, radius: 14, y: 4)
     }
 
+    private func syncLibraryFromDisk() {
+        queue.reload()
+        let liveIDs = Set(queue.assets.map(\.id))
+        selectedLibraryIDs.formIntersection(liveIDs)
+        if let current = store.selectedAsset, !liveIDs.contains(current) {
+            store.selectedAsset = queue.assets.first?.id
+        }
+        if queue.assets.isEmpty {
+            librarySelectionMode = false
+            selectedLibraryIDs.removeAll()
+            lastClickedLibraryID = nil
+        }
+    }
+
+    private func handleLibraryThumbnailTap(_ item: MediaAsset) {
+        let modifiers = NSApp.currentEvent?.modifierFlags ?? []
+        let isCommandClick = modifiers.contains(.command)
+        let isShiftClick = modifiers.contains(.shift)
+
+        if librarySelectionMode || isCommandClick || (isShiftClick && !selectedLibraryIDs.isEmpty) {
+            if !librarySelectionMode { librarySelectionMode = true }
+            if isShiftClick,
+               let anchor = lastClickedLibraryID,
+               let startIdx = queue.assets.firstIndex(where: { $0.id == anchor }),
+               let endIdx = queue.assets.firstIndex(where: { $0.id == item.id }) {
+                let lo = min(startIdx, endIdx)
+                let hi = max(startIdx, endIdx)
+                for idx in lo...hi {
+                    selectedLibraryIDs.insert(queue.assets[idx].id)
+                }
+            } else if selectedLibraryIDs.contains(item.id) {
+                selectedLibraryIDs.remove(item.id)
+            } else {
+                selectedLibraryIDs.insert(item.id)
+            }
+            lastClickedLibraryID = item.id
+            store.selectedAsset = item.id
+        } else {
+            lastClickedLibraryID = item.id
+            store.selectedAsset = item.id
+        }
+    }
+
     @ViewBuilder private var library: some View {
         if let asset = store.asset {
             HStack(spacing: 0) {
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        ForEach(queue.assets) { item in
-                            Button { store.selectedAsset = item.id } label: {
-                                MediaPreview(url: queue.library.image(item.id), thumbnail: true)
-                                    .frame(width: 100, height: 100)
-                                    .overlay {
-                                        if item.settings.video != nil {
-                                            Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(.white, .black.opacity(0.65))
-                                        }
-                                    }.padding(4)
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(asset.id == item.id ? Theme.accentInk : Theme.hairline, lineWidth: 2))
-                            }.buttonStyle(.plain).accessibilityLabel((clean ? "Media" : item.modelName) + " " + item.date.formatted())
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Text("Library (\(queue.assets.count))")
+                                .font(app.studioStore.uiFont(12.5, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.textPrimary)
+                            Spacer(minLength: 2)
+                            Button {
+                                syncLibraryFromDisk()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 11))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help("Reload Library from disk (clears items deleted in Finder)")
+                            .accessibilityLabel("Reload Library from disk")
+
+                            Button(librarySelectionMode ? "Done" : "Select") {
+                                librarySelectionMode.toggle()
+                                if !librarySelectionMode {
+                                    selectedLibraryIDs.removeAll()
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help(librarySelectionMode ? "Exit multi-select mode" : "Select multiple items to delete at once")
                         }
-                    }.padding(16)
-                }.frame(width: 144).background(Theme.cardBackground)
+
+                        if librarySelectionMode {
+                            HStack(spacing: 6) {
+                                Button("All") {
+                                    selectedLibraryIDs = Set(queue.assets.map(\.id))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(selectedLibraryIDs.count == queue.assets.count)
+
+                                Button("None") {
+                                    selectedLibraryIDs.removeAll()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(selectedLibraryIDs.isEmpty)
+
+                                Spacer(minLength: 2)
+
+                                Button(role: .destructive) {
+                                    confirmBulkDelete = true
+                                } label: {
+                                    Label(
+                                        selectedLibraryIDs.isEmpty ? "Delete" : "Delete (\(selectedLibraryIDs.count))",
+                                        systemImage: "trash"
+                                    )
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(selectedLibraryIDs.isEmpty)
+                                .help("Delete all ticked items from disk")
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Theme.sidebarBackground)
+                    Divider()
+
+                    ScrollView {
+                        LazyVStack(spacing: 12) {
+                            ForEach(queue.assets) { item in
+                                let isTicked = selectedLibraryIDs.contains(item.id)
+                                Button { handleLibraryThumbnailTap(item) } label: {
+                                    MediaPreview(url: queue.library.image(item.id), thumbnail: true)
+                                        .frame(width: 128, height: 128)
+                                        .overlay {
+                                            if item.settings.video != nil {
+                                                Image(systemName: "play.circle.fill")
+                                                    .font(.title2)
+                                                    .foregroundStyle(.white, .black.opacity(0.65))
+                                            }
+                                        }
+                                        .overlay(alignment: .topLeading) {
+                                            if librarySelectionMode || isTicked {
+                                                Image(systemName: isTicked ? "checkmark.circle.fill" : "circle")
+                                                    .font(.system(size: 18, weight: .semibold))
+                                                    .foregroundStyle(isTicked ? .white : .white.opacity(0.92), isTicked ? Theme.accentInk : .black.opacity(0.45))
+                                                    .background(
+                                                        Circle()
+                                                            .fill(isTicked ? Theme.accentInk : Color.black.opacity(0.45))
+                                                            .padding(2)
+                                                    )
+                                                    .padding(6)
+                                            }
+                                        }
+                                        .padding(4)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .stroke(
+                                                    isTicked ? Theme.accentInk : (asset.id == item.id ? Theme.accentInk.opacity(0.8) : Theme.hairline),
+                                                    lineWidth: isTicked || asset.id == item.id ? 2 : 1
+                                                )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel((clean ? "Media" : item.modelName) + " " + item.date.formatted())
+                            }
+                        }
+                        .padding(14)
+                    }
+                }
+                .frame(width: 196)
+                .background(Theme.cardBackground)
                 Divider()
                 VStack(alignment: .leading, spacing: 12) {
                     Group {
@@ -496,13 +671,30 @@ struct MediaStudioView: View {
                         }
                         Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([queue.library.file(asset)]) }
                             .disabled(clean)
-                        Button(role: .destructive) { deleting = asset } label: { Label("Delete", systemImage: "trash") }
+                        if librarySelectionMode && !selectedLibraryIDs.isEmpty {
+                            Button(role: .destructive) {
+                                confirmBulkDelete = true
+                            } label: {
+                                Label("Delete Selected (\(selectedLibraryIDs.count))", systemImage: "trash")
+                            }
+                        } else {
+                            Button(role: .destructive) { deleting = asset } label: { Label("Delete", systemImage: "trash") }
+                        }
                     }.fixedSize(horizontal: false, vertical: true)
                 }.padding(24)
             }
         } else {
-            ContentUnavailableView("No media yet", systemImage: "photo.stack", description: Text("Images and videos you generate on this Mac appear here."))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 12) {
+                ContentUnavailableView("No media yet", systemImage: "photo.stack", description: Text("Images and videos you generate on this Mac appear here."))
+                Button {
+                    syncLibraryFromDisk()
+                } label: {
+                    Label("Refresh Library", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
