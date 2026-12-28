@@ -850,13 +850,14 @@ public actor LocalEngineController {
             let encoded = Self.encodePathSegment(modelID)
             let url = URL(string: "http://127.0.0.1:\(status.effectivePort)/v1/models/\(encoded)/unload")!
             try await sendJSON(method: "POST", url: url, body: nil, engineID: .omlx)
-            // oMLX unloads asynchronously after returning HTTP 200; poll /v1/models/status up to 3s until unwired.
-            for _ in 0..<15 {
+            // oMLX unloads asynchronously after returning HTTP 200; poll /v1/models/status up to 10s
+            // so large models (100+ GB) finish unwiring Metal memory before telemetry refreshes.
+            for _ in 0..<40 {
                 let refreshed = await scanner.scanEngine(descriptor, isManaged: managedProcesses[.omlx] != nil)
                 if !refreshed.loadedModelIDs.contains(modelID) {
                     break
                 }
-                try? await Task.sleep(for: .milliseconds(200))
+                try? await Task.sleep(for: .milliseconds(250))
             }
 
         case .ollama:

@@ -222,6 +222,9 @@ struct StudioRoutePickerPopover: View {
                 }
                 .padding()
             } else {
+                localMemoryStatusStrip
+                Divider().overlay(Theme.hairline)
+
                 List {
                     ForEach(live) { engine in
                         let chatModels = studioStore.availableChatModels(for: engine)
@@ -236,26 +239,12 @@ struct StudioRoutePickerPopover: View {
                             Section {
                                 if filtered.isEmpty {
                                     let fallbackModel = engineStore.defaultModelID(for: engine)
-                                    let target = StudioRouteTarget.localEngine(engineID: engine.id, modelID: fallbackModel)
-                                    routeRow(
-                                        target: target,
-                                        title: fallbackModel,
-                                        subtitle: nil,
-                                        badgeText: nil,
-                                        badgeColor: nil
-                                    )
+                                    let loaded = engine.loadedModelIDs.contains(fallbackModel)
+                                    localModelRouteRow(engine: engine, modelID: fallbackModel, loaded: loaded)
                                 } else {
                                     ForEach(filtered, id: \.self) { modelID in
                                         let loaded = engine.loadedModelIDs.contains(modelID)
-                                        let target = StudioRouteTarget.localEngine(engineID: engine.id, modelID: modelID)
-                                        routeRow(
-                                            target: target,
-                                            title: modelID,
-                                            subtitle: nil,
-                                            badgeText: loaded ? "Loaded" : nil,
-                                            badgeColor: loaded ? Theme.done : nil,
-                                            monospacedTitle: true
-                                        )
+                                        localModelRouteRow(engine: engine, modelID: modelID, loaded: loaded)
                                     }
                                 }
                             } header: {
@@ -263,6 +252,12 @@ struct StudioRoutePickerPopover: View {
                                     StatusDot(color: Theme.done, size: 6)
                                     Text(engine.descriptor.displayName)
                                         .font(.system(size: 11.5, weight: .medium))
+                                    if !engine.loadedModelIDs.isEmpty {
+                                        Text("· \(engine.loadedModelIDs.count) loaded")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .monospacedDigit()
+                                            .foregroundStyle(Theme.done)
+                                    }
                                     Spacer()
                                     Text(":\(String(engine.effectivePort))")
                                         .font(.system(size: 11, design: .monospaced))
@@ -274,6 +269,125 @@ struct StudioRoutePickerPopover: View {
                     }
                 }
                 .listStyle(.inset)
+            }
+        }
+    }
+
+    private var localMemoryStatusStrip: some View {
+        let mem = engineStore.memory
+        let freeGB = Double(mem.availableMemoryBytes) / 1_073_741_824.0
+        let loadedCount = engineStore.totalLoadedLocalModelCount
+        let dotColor: Color = freeGB < 12 ? Theme.danger : (freeGB < 32 ? Theme.working : Theme.done)
+        let isEjectingAny = !engineStore.unloadingModelKeys.isEmpty
+
+        return HStack(spacing: 8) {
+            StatusDot(color: dotColor, size: 6)
+            Text(String(format: "Free: %.1f / %.0f GB UMA", freeGB, mem.totalGB))
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(freeGB < 12 ? Theme.danger : Theme.textSecondary)
+            Text("· \(loadedCount) loaded")
+                .font(.system(size: 11, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(loadedCount > 0 ? Theme.done : Theme.textMuted)
+            Spacer(minLength: 4)
+            if loadedCount > 0 {
+                Button {
+                    Task { await engineStore.unloadAllModels() }
+                } label: {
+                    HStack(spacing: 4) {
+                        if isEjectingAny {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "eject.fill")
+                                .font(.system(size: 10))
+                        }
+                        Text(loadedCount > 1 ? "Eject All" : "Eject")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(isEjectingAny)
+                .help("Eject all loaded local models to free unified memory")
+            }
+        }
+        .padding(.horizontal, Theme.space3)
+        .padding(.vertical, 7)
+        .background(Theme.cardBackground)
+    }
+
+    private func localModelRouteRow(engine: EngineStatus, modelID: String, loaded: Bool) -> some View {
+        let target = StudioRouteTarget.localEngine(engineID: engine.id, modelID: modelID)
+        let isSelected = selection == target
+        let isUnloading = engineStore.isUnloadingModel(modelID, on: engine.id)
+        let isLoading = engineStore.isLoadingModel(modelID, on: engine.id)
+        let canCoLoad = LocalEngineStore.supportsMultiModelCoResidency(engine.id)
+
+        return HStack(spacing: 8) {
+            Button {
+                onSelect(target)
+                dismiss()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(isSelected ? Theme.accent : Theme.textMuted.opacity(0.45))
+
+                    Text(modelID)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer(minLength: 4)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+
+            if loaded {
+                StudioTag(
+                    text: "Loaded",
+                    foreground: Theme.done,
+                    background: Theme.done.opacity(0.12),
+                    border: Theme.done.opacity(0.3)
+                )
+
+                Button {
+                    Task { await engineStore.unloadModel(modelID, on: engine.id) }
+                } label: {
+                    if isUnloading {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .frame(width: 13, height: 13)
+                    } else {
+                        Image(systemName: "eject.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(isUnloading)
+                .help("Eject \(modelID) from memory")
+            } else if canCoLoad {
+                Button {
+                    Task { _ = await engineStore.loadModelByID(modelID, on: engine.id, exclusiveGPUSlot: false) }
+                } label: {
+                    if isLoading {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .frame(width: 13, height: 13)
+                    } else {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(isLoading)
+                .help("Load \(modelID) into memory alongside other loaded models")
             }
         }
     }

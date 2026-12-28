@@ -1,8 +1,10 @@
 import MaiaCore
 import SwiftUI
 
-/// A reply's markdown as native text: headings, lists, quotes, code blocks with Copy, and tables,
-/// scaled live with `WorkspaceStudioStore.uiFontScale` and themed with `activePalette`.
+/// A reply's markdown as native selectable text: contiguous prose blocks (headings, paragraphs,
+/// bullets, numbered items, quotes, rules) render inside a SINGLE `Text(AttributedString)` so
+/// users can drag-select smoothly across multiple paragraphs, headings, and lists. Code blocks
+/// render with syntax highlighting, Copy, and Save-as-file; tables render in native Grids.
 struct MarkdownView: View {
     @Environment(AppModel.self) private var app
     let text: String
@@ -12,8 +14,8 @@ struct MarkdownView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(Markdown.blocks(text).enumerated()), id: \.offset) { _, block in
-                view(for: block)
+            ForEach(Array(Markdown.groupedSegments(text).enumerated()), id: \.offset) { _, segment in
+                view(for: segment)
             }
         }
         .font(store.uiFont(13.5))
@@ -22,40 +24,17 @@ struct MarkdownView: View {
         .environment(\.openURL, OpenURLAction { Markdown.isSafeLink($0) ? .systemAction : .discarded })
     }
 
-    @ViewBuilder private func view(for block: MarkdownBlock) -> some View {
-        switch block {
-        case .heading(let level, let text):
-            let size: CGFloat = level == 1 ? 18 : (level == 2 ? 15.5 : 14)
-            Text(Self.inline(text))
-                .font(store.uiFont(size, weight: .semibold))
-                .foregroundStyle(palette.textPrimary)
-                .accessibilityAddTraits(.isHeader)
-        case .paragraph(let text):
-            Text(Self.inline(text))
-                .font(store.uiFont(13.5))
-                .foregroundStyle(palette.textPrimary)
-        case .bullet(let text):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("•").foregroundStyle(palette.textMuted)
-                Text(Self.inline(text))
-                    .font(store.uiFont(13.5))
-                    .foregroundStyle(palette.textPrimary)
-            }
-        case .numbered(let marker, let text):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(marker).foregroundStyle(palette.textMuted).monospacedDigit()
-                Text(Self.inline(text))
-                    .font(store.uiFont(13.5))
-                    .foregroundStyle(palette.textPrimary)
-            }
-        case .quote(let text):
-            Text(Self.inline(text))
-                .font(store.uiFont(13))
-                .foregroundStyle(palette.textSecondary)
-                .padding(.leading, 12)
-                .overlay(alignment: .leading) { Rectangle().fill(palette.hairlineStrong).frame(width: 3) }
+    @ViewBuilder private func view(for segment: MarkdownSegment) -> some View {
+        switch segment {
+        case .prose(let blocks):
+            Text(buildUnifiedProse(from: blocks))
+                .lineSpacing(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+
         case .code(let language, let code):
             CodeBlock(language: language, code: code)
+
         case .table(let rows):
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
@@ -71,8 +50,82 @@ struct MarkdownView: View {
             }
             .padding(10)
             .overlay { RoundedRectangle(cornerRadius: Theme.chipRadius).stroke(palette.hairline) }
-        case .rule:
-            Divider().overlay(palette.hairline)
+        }
+    }
+
+    /// Combines consecutive prose blocks into a single styled `AttributedString` so macOS mouse
+    /// drag selection spans smoothly across headings, paragraphs, lists, and blockquotes.
+    private func buildUnifiedProse(from blocks: [MarkdownBlock]) -> AttributedString {
+        var combined = AttributedString()
+        for (idx, block) in blocks.enumerated() {
+            if idx > 0 {
+                let prevIsList = isListBlock(blocks[idx - 1])
+                let currIsList = isListBlock(block)
+                let separator = (prevIsList && currIsList) ? "\n" : "\n\n"
+                combined.append(AttributedString(separator))
+            }
+
+            switch block {
+            case .heading(let level, let text):
+                let size: CGFloat = level == 1 ? 18 : (level == 2 ? 15.5 : 14)
+                var part = Self.inline(text)
+                part.font = store.uiFont(size, weight: .semibold)
+                part.foregroundColor = palette.textPrimary
+                combined.append(part)
+
+            case .paragraph(let text):
+                var part = Self.inline(text)
+                part.font = store.uiFont(13.5)
+                part.foregroundColor = palette.textPrimary
+                combined.append(part)
+
+            case .bullet(let text):
+                var marker = AttributedString("• ")
+                marker.font = store.uiFont(13.5, weight: .medium)
+                marker.foregroundColor = palette.textMuted
+                var part = Self.inline(text)
+                part.font = store.uiFont(13.5)
+                part.foregroundColor = palette.textPrimary
+                combined.append(marker)
+                combined.append(part)
+
+            case .numbered(let number, let text):
+                var marker = AttributedString("\(number). ")
+                marker.font = store.uiFont(13.5, weight: .medium)
+                marker.foregroundColor = palette.textMuted
+                var part = Self.inline(text)
+                part.font = store.uiFont(13.5)
+                part.foregroundColor = palette.textPrimary
+                combined.append(marker)
+                combined.append(part)
+
+            case .quote(let text):
+                var bar = AttributedString("┃ ")
+                bar.font = store.uiFont(13, weight: .semibold)
+                bar.foregroundColor = palette.hairlineStrong
+                var part = Self.inline(text)
+                part.font = store.uiFont(13)
+                part.foregroundColor = palette.textSecondary
+                combined.append(bar)
+                combined.append(part)
+
+            case .rule:
+                var rule = AttributedString("────────────")
+                rule.font = store.uiFont(11)
+                rule.foregroundColor = palette.hairlineStrong
+                combined.append(rule)
+
+            case .code, .table:
+                break
+            }
+        }
+        return combined
+    }
+
+    private func isListBlock(_ block: MarkdownBlock) -> Bool {
+        switch block {
+        case .bullet, .numbered: true
+        default: false
         }
     }
 

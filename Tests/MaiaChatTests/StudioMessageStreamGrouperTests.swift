@@ -82,6 +82,19 @@ struct StudioMessageStreamGrouperTests {
             return nil
         }
         #expect(expandedIDs == ["u1", "s1", "s2", "s3", "a4"])
+
+        // When disableGrouping is true (multi-message selection mode), silent turns stay individually selectable.
+        let ungroupedEntries = StudioMessageStreamGrouper.group(
+            messages: messages,
+            showReasoning: false,
+            disableGrouping: true
+        )
+        #expect(ungroupedEntries.count == 5)
+        let ungroupedIDs: [String] = ungroupedEntries.compactMap { entry in
+            if case .single(let m) = entry { return m.id }
+            return nil
+        }
+        #expect(ungroupedIDs == ["u1", "s1", "s2", "s3", "a4"])
     }
 
     @Test func summarizeToolCallsDeduplicatesInOrderWithoutExposingArguments() {

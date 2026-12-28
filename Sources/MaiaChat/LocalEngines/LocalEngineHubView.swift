@@ -165,6 +165,23 @@ struct LocalEngineHubView: View {
                             monospaced: true
                         )
                     }
+                    if store.totalLoadedLocalModelCount > 0 {
+                        let count = store.totalLoadedLocalModelCount
+                        let isEjecting = !store.unloadingModelKeys.isEmpty
+                        Button {
+                            Task { await store.unloadAllModels() }
+                        } label: {
+                            Label(
+                                isEjecting ? "Ejecting…" : (count > 1 ? "Eject All (\(count))" : "Eject Model"),
+                                systemImage: "eject.fill"
+                            )
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                        .disabled(isEjecting)
+                        .help("Eject all loaded local models to release unified memory")
+                    }
+
                     Button {
                         Task { await store.checkUpdates(forceRefresh: true) }
                     } label: {
@@ -373,37 +390,73 @@ struct LocalEngineHubView: View {
                 .lineLimit(2)
                 .frame(minHeight: 32, alignment: .topLeading)
 
-            // Live loaded models & metrics strip
+            // Live loaded models & metrics strip (with individual 1-click Eject buttons)
             if status.isLive {
-                HStack(spacing: Theme.space2) {
-                    if let activeModel = status.loadedModelIDs.first {
-                        Text(app.redactedDiagnostic(activeModel))
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Theme.textPrimary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if status.loadedModelIDs.count > 1 {
-                            Text("+\(status.loadedModelIDs.count - 1)")
-                                .font(.system(size: 11, design: .monospaced))
+                VStack(alignment: .leading, spacing: 5) {
+                    if !status.loadedModelIDs.isEmpty {
+                        ForEach(Array(status.loadedModelIDs.prefix(6)), id: \.self) { loadedModelID in
+                            let unloading = store.isUnloadingModel(loadedModelID, on: status.id)
+                            HStack(spacing: 6) {
+                                StatusDot(color: Theme.done, size: 5)
+                                Text(app.redactedDiagnostic(loadedModelID))
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(Theme.textPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                Button {
+                                    Task { await store.unloadModel(loadedModelID, on: status.id) }
+                                } label: {
+                                    if unloading {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .frame(width: 12, height: 12)
+                                    } else {
+                                        Image(systemName: "eject.fill")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(Theme.textSecondary)
+                                    }
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(unloading)
+                                .help("Eject \(loadedModelID) from memory")
+                            }
+                        }
+                        if status.loadedModelIDs.count > 6 {
+                            Text("+\(status.loadedModelIDs.count - 6) more loaded")
+                                .font(.system(size: 10.5, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(Theme.textMuted)
                         }
-                    } else if !status.availableModelIDs.isEmpty {
-                        Text("\(status.availableModelIDs.count) models ready")
-                            .font(.system(size: 11))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.textSecondary)
+                        if let tps = status.metrics?.avgGenerationTPS, tps > 0 {
+                            HStack {
+                                Spacer()
+                                Text(String(format: "%.1f tok/s", tps))
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.done)
+                            }
+                        }
                     } else {
-                        Text("Listening · idle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textMuted)
-                    }
-                    Spacer()
-                    if let tps = status.metrics?.avgGenerationTPS, tps > 0 {
-                        Text(String(format: "%.1f tok/s", tps))
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.done)
+                        HStack(spacing: Theme.space2) {
+                            if !status.availableModelIDs.isEmpty {
+                                Text("\(status.availableModelIDs.count) models ready")
+                                    .font(.system(size: 11))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.textSecondary)
+                            } else {
+                                Text("Listening · idle")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.textMuted)
+                            }
+                            Spacer()
+                            if let tps = status.metrics?.avgGenerationTPS, tps > 0 {
+                                Text(String(format: "%.1f tok/s", tps))
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.done)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 8)
@@ -784,11 +837,24 @@ struct LocalEngineHubView: View {
 
             HStack(spacing: 6) {
                 if model.isLoaded, let activeEngine = model.activeEngineID {
-                    Button("Unload") {
+                    let unloading = store.isUnloadingModel(model.id, on: activeEngine)
+                    Button {
                         Task { await store.unloadModel(model.id, on: activeEngine) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if unloading {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "eject.fill")
+                                    .font(.system(size: 10.5))
+                            }
+                            Text(unloading ? "Ejecting" : "Eject")
+                        }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(unloading)
+                    .help("Eject \(model.name) from \(EngineDescriptor.descriptor(for: activeEngine).displayName) memory")
 
                     if model.isChatCapable {
                         Button("Code") {
@@ -798,17 +864,32 @@ struct LocalEngineHubView: View {
                     }
                 } else {
                     if model.isChatCapable, let targetEngine = model.preferredEngineID {
-                        Button("Best Speed") {
+                        let loading = store.isLoadingModel(model.id, on: targetEngine)
+                        Button {
                             let desc = EngineDescriptor.descriptor(for: targetEngine)
-                            let opts = desc.bestSpeedOptions(for: model, availableModels: store.models)
+                            var opts = desc.bestSpeedOptions(for: model, availableModels: store.models)
+                            if LocalEngineStore.supportsMultiModelCoResidency(targetEngine) {
+                                // Keep co-resident small models loaded when plenty of UMA headroom exists.
+                                let estimated = Double(model.sizeBytes) * 1.25
+                                if model.sizeBytes > 0 && estimated < Double(store.memory.availableMemoryBytes) * 0.75 {
+                                    opts.exclusiveGPUSlot = false
+                                }
+                            }
                             Task {
                                 let ok = await store.loadModel(model, on: targetEngine, options: opts)
                                 if ok {
                                     app.openInCodeStudio(engineID: targetEngine, modelID: model.id)
                                 }
                             }
+                        } label: {
+                            if loading {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Text("Best Speed")
+                            }
                         }
                         .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+                        .disabled(loading)
                         .help("Load on \(EngineDescriptor.descriptor(for: targetEngine).displayName) with Best Speed preset")
                     }
                     Button("Load…") {
@@ -818,7 +899,7 @@ struct LocalEngineHubView: View {
                     .controlSize(.small)
                 }
             }
-            .frame(width: 184, alignment: .trailing)
+            .frame(width: 196, alignment: .trailing)
         }
         .padding(.horizontal, Theme.space4)
         .padding(.vertical, 10)

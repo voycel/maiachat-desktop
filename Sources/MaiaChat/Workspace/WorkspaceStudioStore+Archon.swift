@@ -411,20 +411,49 @@ extension WorkspaceStudioStore {
         return split
     }
 
-    func copySessionTranscript(_ sessionID: String) {
-        guard let source = sessions.first(where: { $0.id == sessionID }) else { return }
-        let body = source.messages.map { msg -> String in
-            let header = msg.role == .user ? "## User" : (msg.role == .assistant ? "## Assistant" : "## \(msg.role.rawValue.capitalized)")
-            return "\(header)\n\n\(msg.content)"
-        }.joined(separator: "\n\n---\n\n")
+    private func resolvedMessages(for sessionID: String) -> (title: String, messages: [LocalChatMessage])? {
+        guard let source = sessions.first(where: { $0.id == sessionID }) else { return nil }
+        if sessionID == activeSessionID && !messages.isEmpty {
+            return (source.title, messages)
+        }
+        if let rtMessages = sessionRuntimes[sessionID]?.messages, !rtMessages.isEmpty {
+            return (source.title, rtMessages)
+        }
+        return (source.title, source.messages)
+    }
+
+    func copySessionTranscript(_ sessionID: String, includeReasoning: Bool? = nil) {
+        guard let resolved = resolvedMessages(for: sessionID) else { return }
+        let md = ChatTranscriptExporter.exportLocalSessionMarkdown(
+            title: resolved.title,
+            messages: resolved.messages,
+            includeReasoning: includeReasoning ?? showReasoning
+        )
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("# \(source.title)\n\n\(body)", forType: .string)
-        notice = "Copied transcript to clipboard"
+        NSPasteboard.general.setString(md, forType: .string)
+        notice = "Copied entire chat as Markdown"
+    }
+
+    func exportSessionAsMarkdown(_ sessionID: String, includeReasoning: Bool? = nil) {
+        guard let resolved = resolvedMessages(for: sessionID) else { return }
+        let md = ChatTranscriptExporter.exportLocalSessionMarkdown(
+            title: resolved.title,
+            messages: resolved.messages,
+            includeReasoning: includeReasoning ?? showReasoning
+        )
+        if let url = ExportFileSaver.saveMarkdownOrText(
+            md,
+            suggestedTitle: resolved.title,
+            fallbackBaseName: "maiachat-chat",
+            panelTitle: "Export Chat as Markdown"
+        ) {
+            notice = "Exported \(url.lastPathComponent)"
+        }
     }
 
     func copyLastAssistantReply(_ sessionID: String) {
-        guard let source = sessions.first(where: { $0.id == sessionID }),
-              let last = source.messages.last(where: { $0.role == .assistant && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+        guard let resolved = resolvedMessages(for: sessionID),
+              let last = resolved.messages.last(where: { $0.role == .assistant && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             notice = "No assistant reply to copy yet"
             return
         }

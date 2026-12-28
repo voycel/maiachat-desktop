@@ -38,6 +38,10 @@ struct WorkspaceStudioView: View {
     @ViewState private var dragStartInspectorWidth: Double?
     @ViewState private var hoveringResizeDivider = false
     @ViewState private var liveReasoningExpanded = false
+    @ViewState private var isSelectingMessages = false
+    @ViewState private var selectedMessageIDs: Set<String> = []
+    @ViewState private var lastSelectedMessageID: String?
+    @ViewState private var copiedMessageID: String?
     @FocusState private var composerFocused: Bool
     @FocusState private var terminalInputFocused: Bool
 
@@ -137,6 +141,16 @@ struct WorkspaceStudioView: View {
         }
         .onChange(of: store.showReasoning) { _, show in
             liveReasoningExpanded = show
+        }
+        .onChange(of: store.activeSessionID) { _, _ in
+            isSelectingMessages = false
+            selectedMessageIDs = []
+            lastSelectedMessageID = nil
+        }
+        .task(id: copiedMessageID) {
+            guard copiedMessageID != nil else { return }
+            try? await Task.sleep(for: .seconds(1.8))
+            copiedMessageID = nil
         }
     }
 
@@ -379,6 +393,63 @@ struct WorkspaceStudioView: View {
             )
             .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
+
+            Menu {
+                Button {
+                    exportStudioChat(includeReasoning: store.showReasoning)
+                } label: {
+                    Label("Export Chat (.md)…", systemImage: "square.and.arrow.down")
+                }
+
+                if hasReasoningInConversation && !store.showReasoning {
+                    Button {
+                        exportStudioChat(includeReasoning: true)
+                    } label: {
+                        Label("Export Chat with Reasoning (.md)…", systemImage: "brain")
+                    }
+                }
+
+                Button {
+                    copyStudioChat(includeReasoning: store.showReasoning)
+                } label: {
+                    Label("Copy Entire Chat (Markdown)", systemImage: "doc.on.doc")
+                }
+
+                Divider()
+
+                Button {
+                    toggleMessageSelectionMode()
+                } label: {
+                    Label(
+                        isSelectingMessages ? "Exit Message Selection" : "Select Messages…",
+                        systemImage: "checklist"
+                    )
+                }
+
+                if assistantExportableCount > 0 {
+                    let count = min(5, assistantExportableCount)
+                    Button {
+                        copyLastAssistantMessages(count: count)
+                    } label: {
+                        Label("Copy Last \(count) Agent \(count == 1 ? "Message" : "Messages")", systemImage: "doc.on.doc")
+                    }
+
+                    Button {
+                        saveLastAssistantMessages(count: count)
+                    } label: {
+                        Label("Save Last \(count) Agent \(count == 1 ? "Message" : "Messages") (.md)…", systemImage: "square.and.arrow.down")
+                    }
+                }
+            } label: {
+                Image(systemName: isSelectingMessages ? "checklist.checked" : "square.and.arrow.up")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(isSelectingMessages ? palette.accentInk : palette.textPrimary)
+            }
+            .menuStyle(.borderedButton)
+            .controlSize(.small)
+            .fixedSize(horizontal: true, vertical: false)
+            .disabled(exportableMessages.isEmpty)
+            .help("Export chat as Markdown, copy full transcript, or select multiple messages")
 
             Button {
                 showAppearancePopover.toggle()
@@ -1590,6 +1661,11 @@ struct WorkspaceStudioView: View {
                 Divider().overlay(Theme.hairline)
             }
 
+            if isSelectingMessages && !exportableMessages.isEmpty {
+                messageSelectionToolbar
+                Divider().overlay(palette.hairline)
+            }
+
             if store.messages.isEmpty && !store.isRunning {
                 emptyStudioState
             } else {
@@ -2052,13 +2128,315 @@ struct WorkspaceStudioView: View {
         .controlSize(.regular)
     }
 
+    private var exportableMessages: [LocalChatMessage] {
+        store.messages.filter(ChatTranscriptExporter.isVisibleForExport)
+    }
+
+    private var assistantExportableCount: Int {
+        exportableMessages.count { $0.role == .assistant }
+    }
+
+    private var hasReasoningInConversation: Bool {
+        exportableMessages.contains { !($0.reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    private var selectedExportableMessages: [LocalChatMessage] {
+        exportableMessages.filter { selectedMessageIDs.contains($0.id) }
+    }
+
     private var groupedMessageEntries: [StudioMessageStreamEntry] {
         StudioMessageStreamGrouper.group(
             messages: store.messages,
             compactionHistory: store.compactionHistory,
             activeCompactionResult: store.activeCompactionResult,
-            showReasoning: store.showReasoning
+            showReasoning: store.showReasoning,
+            disableGrouping: isSelectingMessages
         )
+    }
+
+    private var messageSelectionToolbar: some View {
+        let selectedCount = selectedExportableMessages.count
+        let lastN = min(5, max(1, assistantExportableCount))
+        return HStack(spacing: Theme.space2) {
+            Image(systemName: "checklist")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(palette.accentInk)
+            Text("\(selectedCount) selected")
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(palette.textPrimary)
+
+            Button("Last \(lastN) Agent") {
+                let ids = ChatTranscriptExporter.lastAssistantMessageIDs(in: store.messages, count: 5)
+                selectedMessageIDs = Set(ids)
+                lastSelectedMessageID = ids.last
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(assistantExportableCount == 0)
+            .help("Select the last \(lastN) assistant messages in this conversation")
+
+            Button("All Agent") {
+                let ids = exportableMessages.filter { $0.role == .assistant }.map(\.id)
+                selectedMessageIDs = Set(ids)
+                lastSelectedMessageID = ids.last
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(assistantExportableCount == 0)
+
+            Button("All") {
+                let ids = exportableMessages.map(\.id)
+                selectedMessageIDs = Set(ids)
+                lastSelectedMessageID = ids.last
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            if !selectedMessageIDs.isEmpty {
+                Button("Clear") {
+                    selectedMessageIDs = []
+                    lastSelectedMessageID = nil
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.textMuted)
+            }
+
+            Spacer(minLength: 4)
+
+            Text("Shift-click for range")
+                .font(.system(size: 10.5))
+                .foregroundStyle(palette.textMuted)
+                .lineLimit(1)
+
+            Button {
+                copySelectedMessages()
+            } label: {
+                Label("Copy", systemImage: "doc.on.doc")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(selectedCount == 0)
+            .help("Copy selected messages as Markdown")
+
+            Button {
+                saveSelectedMessages()
+            } label: {
+                Label("Save…", systemImage: "square.and.arrow.down")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+            .disabled(selectedCount == 0)
+            .help("Save selected messages as Markdown (.md) or Plain Text (.txt)")
+
+            Button("Done") {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    isSelectingMessages = false
+                    selectedMessageIDs = []
+                    lastSelectedMessageID = nil
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, Theme.space4)
+        .padding(.vertical, 8)
+        .background(palette.accentSubtle.opacity(0.65))
+    }
+
+    private func toggleMessageSelectionMode(seedMessageID: String? = nil) {
+        withAnimation(.easeOut(duration: 0.14)) {
+            if let seedMessageID {
+                isSelectingMessages = true
+                toggleMessageSelection(id: seedMessageID)
+            } else if isSelectingMessages {
+                isSelectingMessages = false
+                selectedMessageIDs = []
+                lastSelectedMessageID = nil
+            } else {
+                isSelectingMessages = true
+            }
+        }
+    }
+
+    private func toggleMessageSelection(id: String) {
+        if NSEvent.modifierFlags.contains(.shift),
+           let anchorID = lastSelectedMessageID,
+           let anchorIdx = exportableMessages.firstIndex(where: { $0.id == anchorID }),
+           let targetIdx = exportableMessages.firstIndex(where: { $0.id == id }) {
+            let low = min(anchorIdx, targetIdx)
+            let high = max(anchorIdx, targetIdx)
+            for idx in low...high {
+                selectedMessageIDs.insert(exportableMessages[idx].id)
+            }
+        } else if selectedMessageIDs.contains(id) {
+            selectedMessageIDs.remove(id)
+        } else {
+            selectedMessageIDs.insert(id)
+        }
+        lastSelectedMessageID = id
+    }
+
+    private func exportStudioChat(includeReasoning: Bool) {
+        let title = store.activeSession?.title ?? store.activeWorkspaceName
+        let md = ChatTranscriptExporter.exportLocalSessionMarkdown(
+            title: title,
+            messages: store.messages,
+            includeReasoning: includeReasoning
+        )
+        if let url = ExportFileSaver.saveMarkdownOrText(
+            md,
+            suggestedTitle: title,
+            fallbackBaseName: "maiachat-chat",
+            panelTitle: "Export Chat as Markdown"
+        ) {
+            store.notice = "Exported \(url.lastPathComponent)"
+        }
+    }
+
+    private func copyStudioChat(includeReasoning: Bool) {
+        let title = store.activeSession?.title ?? store.activeWorkspaceName
+        let md = ChatTranscriptExporter.exportLocalSessionMarkdown(
+            title: title,
+            messages: store.messages,
+            includeReasoning: includeReasoning
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        store.notice = "Copied entire chat as Markdown"
+    }
+
+    private func formattedSelectionMarkdown(_ subset: [LocalChatMessage], titleSuffix: String) -> String {
+        if subset.count == 1, let only = subset.first {
+            return ChatTranscriptExporter.exportMessageMarkdown(only, includeReasoning: store.showReasoning)
+        }
+        let baseTitle = store.activeSession?.title ?? store.activeWorkspaceName
+        return ChatTranscriptExporter.exportLocalSessionMarkdown(
+            title: "\(baseTitle) (\(titleSuffix))",
+            messages: subset,
+            includeReasoning: store.showReasoning
+        )
+    }
+
+    private func copySelectedMessages() {
+        let subset = selectedExportableMessages
+        guard !subset.isEmpty else { return }
+        let md = formattedSelectionMarkdown(subset, titleSuffix: "\(subset.count) selected")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        store.notice = "Copied \(subset.count) \(subset.count == 1 ? "message" : "messages") to clipboard"
+    }
+
+    private func saveSelectedMessages() {
+        let subset = selectedExportableMessages
+        guard !subset.isEmpty else { return }
+        let baseTitle = store.activeSession?.title ?? store.activeWorkspaceName
+        let md = formattedSelectionMarkdown(subset, titleSuffix: "\(subset.count) selected")
+        if let url = ExportFileSaver.saveMarkdownOrText(
+            md,
+            suggestedTitle: "\(baseTitle)-selection",
+            fallbackBaseName: "maiachat-selection",
+            panelTitle: "Save Selected Messages"
+        ) {
+            store.notice = "Saved \(subset.count) \(subset.count == 1 ? "message" : "messages") to \(url.lastPathComponent)"
+        }
+    }
+
+    private func copyLastAssistantMessages(count: Int) {
+        let ids = Set(ChatTranscriptExporter.lastAssistantMessageIDs(in: store.messages, count: count))
+        let subset = exportableMessages.filter { ids.contains($0.id) }
+        guard !subset.isEmpty else { return }
+        let md = formattedSelectionMarkdown(subset, titleSuffix: "Last \(subset.count) agent")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        store.notice = "Copied last \(subset.count) agent \(subset.count == 1 ? "message" : "messages")"
+    }
+
+    private func saveLastAssistantMessages(count: Int) {
+        let ids = Set(ChatTranscriptExporter.lastAssistantMessageIDs(in: store.messages, count: count))
+        let subset = exportableMessages.filter { ids.contains($0.id) }
+        guard !subset.isEmpty else { return }
+        let baseTitle = store.activeSession?.title ?? store.activeWorkspaceName
+        let md = formattedSelectionMarkdown(subset, titleSuffix: "Last \(subset.count) agent")
+        if let url = ExportFileSaver.saveMarkdownOrText(
+            md,
+            suggestedTitle: "\(baseTitle)-last-\(subset.count)-agent",
+            fallbackBaseName: "maiachat-agent-messages",
+            panelTitle: "Save Last \(subset.count) Agent Messages"
+        ) {
+            store.notice = "Saved \(url.lastPathComponent)"
+        }
+    }
+
+    private func copySingleMessage(_ msg: LocalChatMessage) {
+        let text = ChatTranscriptExporter.exportMessageMarkdown(msg, includeReasoning: store.showReasoning)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copiedMessageID = msg.id
+        store.notice = "Copied message to clipboard"
+    }
+
+    private func saveSingleMessage(_ msg: LocalChatMessage) {
+        let text = ChatTranscriptExporter.exportMessageMarkdown(msg, includeReasoning: store.showReasoning)
+        let firstLine = msg.content
+            .split(whereSeparator: \.isNewline)
+            .first
+            .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "#*` ")) }
+        let suggested = (firstLine?.isEmpty == false ? firstLine! : nil)
+            ?? store.activeSession?.title
+            ?? "maiachat-message"
+        if let url = ExportFileSaver.saveMarkdownOrText(
+            text,
+            suggestedTitle: suggested,
+            fallbackBaseName: "maiachat-message",
+            panelTitle: "Save Message"
+        ) {
+            store.notice = "Saved \(url.lastPathComponent)"
+        }
+    }
+
+    private func messageActionButtons(for msg: LocalChatMessage) -> some View {
+        let isCopied = copiedMessageID == msg.id
+        let isMsgSelected = selectedMessageIDs.contains(msg.id)
+        return HStack(spacing: 10) {
+            Button {
+                copySingleMessage(msg)
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5))
+                    if isCopied {
+                        Text("Copied")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                }
+                .foregroundStyle(isCopied ? palette.done : palette.textMuted)
+            }
+            .buttonStyle(.borderless)
+            .help("Copy entire message")
+
+            Button {
+                saveSingleMessage(msg)
+            } label: {
+                Image(systemName: "square.and.arrow.down")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(palette.textMuted)
+            }
+            .buttonStyle(.borderless)
+            .help("Save message as Markdown (.md) or Plain Text (.txt)")
+
+            Button {
+                toggleMessageSelectionMode(seedMessageID: msg.id)
+            } label: {
+                Image(systemName: isMsgSelected ? "checkmark.circle.fill" : "checklist")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(isMsgSelected ? palette.accent : palette.textMuted)
+            }
+            .buttonStyle(.borderless)
+            .help(isSelectingMessages ? "Toggle message selection (Shift-click for range)" : "Select messages to copy or save together")
+        }
     }
 
     private var messageStream: some View {
@@ -2121,9 +2499,22 @@ struct WorkspaceStudioView: View {
 
     @ViewBuilder
     private func studioMessageRow(_ msg: LocalChatMessage) -> some View {
+        let isSelected = selectedMessageIDs.contains(msg.id)
         if msg.role == .user {
             let isArchonTurn = msg.authorLabel?.hasPrefix("Archon") == true
-            HStack {
+            HStack(alignment: .top, spacing: 8) {
+                if isSelectingMessages {
+                    Button {
+                        toggleMessageSelection(id: msg.id)
+                    } label: {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 15))
+                            .foregroundStyle(isSelected ? palette.accent : palette.textMuted)
+                            .padding(.top, 10)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle selection (Shift-click for range)")
+                }
                 Spacer(minLength: 60)
                 VStack(alignment: .trailing, spacing: 4) {
                     if isArchonTurn {
@@ -2169,6 +2560,10 @@ struct WorkspaceStudioView: View {
                             isArchonTurn ? app.archonStore.accentColor.opacity(0.08) : palette.userBubble,
                             in: RoundedRectangle(cornerRadius: Theme.bubbleRadius)
                         )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.bubbleRadius)
+                                .strokeBorder(isSelected ? palette.accent : Color.clear, lineWidth: 1.25)
+                        )
                         .overlay(alignment: .leading) {
                             if isArchonTurn {
                                 RoundedRectangle(cornerRadius: 1.5)
@@ -2178,76 +2573,98 @@ struct WorkspaceStudioView: View {
                                     .padding(.leading, 1)
                             }
                         }
+
+                    messageActionButtons(for: msg)
+                        .padding(.trailing, 4)
                 }
             }
         } else {
             let roleInfo = StudioMessageStreamGrouper.parseAuthorRole(for: msg)
             let toolBadges = StudioMessageStreamGrouper.summarizeToolCalls(msg.toolCalls ?? [])
             let isIntermediateToolTurn = !toolBadges.isEmpty && roleInfo.role != "Orchestrator"
-            VStack(alignment: .leading, spacing: Theme.space2) {
-                HStack(spacing: 6) {
-                    if let roleName = roleInfo.role {
-                        StudioTag(
-                            text: roleName,
-                            foreground: roleName == "Orchestrator" ? palette.accentInk : palette.done,
-                            background: roleName == "Orchestrator" ? palette.accentSubtle : palette.done.opacity(0.14),
-                            border: (roleName == "Orchestrator" ? palette.accent : palette.done).opacity(0.32)
+            HStack(alignment: .top, spacing: 8) {
+                if isSelectingMessages {
+                    Button {
+                        toggleMessageSelection(id: msg.id)
+                    } label: {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 15))
+                            .foregroundStyle(isSelected ? palette.accent : palette.textMuted)
+                            .padding(.top, 12)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle selection (Shift-click for range)")
+                }
+
+                VStack(alignment: .leading, spacing: Theme.space2) {
+                    HStack(spacing: 6) {
+                        if let roleName = roleInfo.role {
+                            StudioTag(
+                                text: roleName,
+                                foreground: roleName == "Orchestrator" ? palette.accentInk : palette.done,
+                                background: roleName == "Orchestrator" ? palette.accentSubtle : palette.done.opacity(0.14),
+                                border: (roleName == "Orchestrator" ? palette.accent : palette.done).opacity(0.32)
+                            )
+                        } else {
+                            StatusDot(color: isIntermediateToolTurn ? palette.done : palette.accent, size: 6)
+                        }
+                        Text(roleInfo.routeLabel)
+                            .font(store.uiFont(12, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                        if isIntermediateToolTurn && toolBadges.count <= 2 {
+                            Spacer(minLength: 4)
+                            ForEach(toolBadges) { badge in
+                                StudioTag(text: badge.label, monospaced: true)
+                            }
+                        }
+                    }
+
+                    if let reasoning = msg.reasoning, !reasoning.isEmpty {
+                        StudioReasoningDisclosure(
+                            reasoning: reasoning,
+                            defaultExpanded: store.showReasoning
                         )
-                    } else {
-                        StatusDot(color: isIntermediateToolTurn ? palette.done : palette.accent, size: 6)
                     }
-                    Text(roleInfo.routeLabel)
-                        .font(store.uiFont(12, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                    if isIntermediateToolTurn && toolBadges.count <= 2 {
-                        Spacer(minLength: 4)
-                        ForEach(toolBadges) { badge in
-                            StudioTag(text: badge.label, monospaced: true)
+
+                    if !toolBadges.isEmpty && (!isIntermediateToolTurn || toolBadges.count > 2) {
+                        WrappingTagLayout(spacing: 6) {
+                            ForEach(toolBadges) { badge in
+                                StudioTag(text: badge.label, monospaced: true)
+                            }
                         }
                     }
-                }
 
-                if let reasoning = msg.reasoning, !reasoning.isEmpty {
-                    StudioReasoningDisclosure(
-                        reasoning: reasoning,
-                        defaultExpanded: store.showReasoning
-                    )
-                }
-
-                if !toolBadges.isEmpty && (!isIntermediateToolTurn || toolBadges.count > 2) {
-                    WrappingTagLayout(spacing: 6) {
-                        ForEach(toolBadges) { badge in
-                            StudioTag(text: badge.label, monospaced: true)
-                        }
+                    if !msg.content.isEmpty {
+                        MarkdownView(text: msg.content)
                     }
-                }
 
-                if !msg.content.isEmpty {
-                    MarkdownView(text: msg.content)
-                }
-
-                if let telemetry = msg.telemetry, !telemetry.formattedSummary.isEmpty {
                     HStack(spacing: 8) {
-                        Text(telemetry.formattedSummary)
-                            .font(.system(size: 11, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.textMuted)
-                        if let engineID = telemetry.engineID {
-                            Text("· \(EngineDescriptor.descriptor(for: engineID).displayName)")
-                                .font(.system(size: 11))
+                        if let telemetry = msg.telemetry, !telemetry.formattedSummary.isEmpty {
+                            Text(telemetry.formattedSummary)
+                                .font(.system(size: 11, design: .monospaced))
+                                .monospacedDigit()
                                 .foregroundStyle(Theme.textMuted)
+                            if let engineID = telemetry.engineID {
+                                Text("· \(EngineDescriptor.descriptor(for: engineID).displayName)")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.textMuted)
+                            }
                         }
+                        Spacer(minLength: 8)
+                        messageActionButtons(for: msg)
                     }
                     .padding(.top, 2)
                 }
+                .studioCard(
+                    padding: isIntermediateToolTurn ? Theme.space3 : Theme.space4,
+                    cornerRadius: Theme.cardRadius,
+                    background: isSelected ? palette.accentSubtle.opacity(0.38) : palette.cardBackground,
+                    border: isSelected
+                        ? palette.accent
+                        : (roleInfo.role == "Orchestrator" ? palette.accent.opacity(0.35) : palette.hairline)
+                )
             }
-            .studioCard(
-                padding: isIntermediateToolTurn ? Theme.space3 : Theme.space4,
-                cornerRadius: Theme.cardRadius,
-                background: palette.cardBackground,
-                border: roleInfo.role == "Orchestrator" ? palette.accent.opacity(0.35) : palette.hairline
-            )
         }
     }
 

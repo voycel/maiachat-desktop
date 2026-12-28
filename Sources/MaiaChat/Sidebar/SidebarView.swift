@@ -915,6 +915,12 @@ struct SidebarView: View {
 
         Divider()
 
+        Button {
+            app.studioStore.exportSessionAsMarkdown(session.id)
+        } label: {
+            Label("Export Chat (.md)…", systemImage: "square.and.arrow.down")
+        }
+
         Menu {
             Button("Copy Transcript (Markdown)") {
                 app.studioStore.copySessionTranscript(session.id)

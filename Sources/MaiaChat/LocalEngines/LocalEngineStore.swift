@@ -32,6 +32,8 @@ final class LocalEngineStore {
     private(set) var updates: [EngineID: EngineUpdateStatus] = [:]
     private(set) var engineLogs: [EngineID: [EngineLogEntry]] = [:]
     private(set) var busyEngineIDs: Set<EngineID> = []
+    private(set) var unloadingModelKeys: Set<String> = []
+    private(set) var loadingModelKeys: Set<String> = []
     private(set) var isScanning = false
     private(set) var isScanningExternalVolume = false
     private(set) var didScanExternalVolume = false
@@ -73,6 +75,30 @@ final class LocalEngineStore {
 
     var draftModels: [LocalModelEntry] {
         models.filter(\.isDraftModel)
+    }
+
+    var totalLoadedLocalModelCount: Int {
+        liveEngines.reduce(0) { $0 + $1.loadedModelIDs.count }
+    }
+
+    private static func modelActionKey(_ modelID: String, on engineID: EngineID) -> String {
+        "\(engineID.rawValue)::\(modelID)"
+    }
+
+    func isUnloadingModel(_ modelID: String, on engineID: EngineID) -> Bool {
+        unloadingModelKeys.contains(Self.modelActionKey(modelID, on: engineID))
+    }
+
+    func isLoadingModel(_ modelID: String, on engineID: EngineID) -> Bool {
+        loadingModelKeys.contains(Self.modelActionKey(modelID, on: engineID))
+    }
+
+    /// Engines that natively keep multiple models co-resident in unified memory simultaneously.
+    static func supportsMultiModelCoResidency(_ engineID: EngineID) -> Bool {
+        switch engineID {
+        case .omlx, .ollama, .lmstudio: true
+        default: false
+        }
     }
 
     func status(for id: EngineID) -> EngineStatus? {
@@ -281,12 +307,18 @@ final class LocalEngineStore {
             error = UnifiedMemoryCoordinator.busyMessage
             return false
         }
+        let key = Self.modelActionKey(model.id, on: engineID)
         busyEngineIDs.insert(engineID)
+        loadingModelKeys.insert(key)
         error = nil
-        defer { busyEngineIDs.remove(engineID) }
+        defer {
+            busyEngineIDs.remove(engineID)
+            loadingModelKeys.remove(key)
+        }
         subscribeToLogs(for: engineID)
         do {
             try await controller.loadModel(model, on: engineID, options: options)
+            memory = MacMemoryTelemetry.sample()
             await rescan()
             await refreshLogs(for: engineID)
             notice = "Loaded \(model.name) on \(EngineDescriptor.descriptor(for: engineID).displayName)"
@@ -298,17 +330,85 @@ final class LocalEngineStore {
         }
     }
 
+    /// Loads a model by ID directly (e.g. from the Models popover) without evicting other co-resident
+    /// models when `exclusiveGPUSlot` is false, enabling multiple small models to stay loaded together.
+    @discardableResult
+    func loadModelByID(
+        _ modelID: String,
+        on engineID: EngineID,
+        exclusiveGPUSlot: Bool = false
+    ) async -> Bool {
+        let entry: LocalModelEntry = models.first(where: {
+            ($0.id == modelID || $0.name == modelID) && $0.compatibleEngines.contains(engineID)
+        }) ?? models.first(where: { $0.id == modelID || $0.name == modelID }) ?? LocalModelEntry(
+            id: modelID,
+            name: modelID,
+            path: modelID,
+            sizeBytes: 0,
+            format: engineID == .ollama ? .ollama : (engineID == .llamaCpp ? .gguf : .mlx),
+            storageLocation: .engineManaged,
+            quantization: LocalEngineScanner.detectQuantization(from: modelID),
+            compatibleEngines: [engineID],
+            isLoaded: false,
+            activeEngineID: nil
+        )
+        var opts = AccelerationOptions.balanced
+        opts.exclusiveGPUSlot = exclusiveGPUSlot
+        return await loadModel(entry, on: engineID, options: opts)
+    }
+
     func unloadModel(_ modelID: String, on engineID: EngineID) async {
+        let key = Self.modelActionKey(modelID, on: engineID)
         busyEngineIDs.insert(engineID)
+        unloadingModelKeys.insert(key)
         error = nil
-        defer { busyEngineIDs.remove(engineID) }
+        defer {
+            busyEngineIDs.remove(engineID)
+            unloadingModelKeys.remove(key)
+        }
         do {
             try await controller.unloadModel(modelID, on: engineID)
+            memory = MacMemoryTelemetry.sample()
             await rescan()
             await refreshLogs(for: engineID)
-            notice = "Unloaded \(modelID)"
+            notice = "Ejected \(modelID)"
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    /// Ejects every loaded model across all live local engines to immediately reclaim unified memory.
+    func unloadAllModels() async {
+        let pairs: [(engineID: EngineID, modelID: String)] = liveEngines.flatMap { engine in
+            engine.loadedModelIDs.map { (engine.id, $0) }
+        }
+        guard !pairs.isEmpty else { return }
+        error = nil
+        for pair in pairs {
+            let key = Self.modelActionKey(pair.modelID, on: pair.engineID)
+            busyEngineIDs.insert(pair.engineID)
+            unloadingModelKeys.insert(key)
+        }
+        defer {
+            for pair in pairs {
+                let key = Self.modelActionKey(pair.modelID, on: pair.engineID)
+                busyEngineIDs.remove(pair.engineID)
+                unloadingModelKeys.remove(key)
+            }
+        }
+        var ejectedCount = 0
+        for pair in pairs {
+            do {
+                try await controller.unloadModel(pair.modelID, on: pair.engineID)
+                ejectedCount += 1
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+        memory = MacMemoryTelemetry.sample()
+        await rescan()
+        if ejectedCount > 0 {
+            notice = "Ejected \(ejectedCount) loaded \(ejectedCount == 1 ? "model" : "models")"
         }
     }
 

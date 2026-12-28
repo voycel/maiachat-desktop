@@ -4,6 +4,24 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.6] - 2026-12-28 (Build 22)
+
+### Added
+- **Full Chat Export, Per-Message Save/Copy, and Multi-Message Selection (`ChatExport`, `ExportFileSaver`, `WorkspaceStudioView`, `ChatView`, `MessageView`, `SidebarView`):**
+  - Export an entire conversation as a Markdown (`.md`) or Plain Text (`.txt`) file — or copy the entire chat as clean Markdown — from the Code Studio toolbar, Chat toolbar, and Sidebar thread context menu (including an option to include model reasoning).
+  - Added 1-click **Copy**, **Save…** (`.md` / `.txt` format picker), and **Select** actions on every message card.
+  - Added **Multi-Message Selection Mode** with checkboxes, Shift-click range selection, quick presets (**Last 5 Agent**, **All Agent**, **All**, **Clear**), and 1-click **Copy Selected** / **Save Selected…** (expanding collapsed silent tool-only groups automatically while selecting).
+- **Automatic Code Block Language Detection & Save as File (`CodeFileTypeDetector`, `CodeBlock`):**
+  - Detects 35+ code languages from fence labels and content heuristics (HTML with `<title>` filename extraction, SVG, XML, Python, Swift, JS/TS/TSX, JSON, SQL, CSS, Shell, Dockerfile, etc.) and adds a 1-click **Save `.ext`** button directly on every code block header so generated files (e.g. `.html`, `.py`) save with the right extension.
+- **Model Eject & Multi-Model Co-Loading (`LocalEngineController`, `LocalEngineStore`, `StudioRoutePickerView`, `LocalEngineHubView`):**
+  - Added inline **Eject** (`eject.fill`) icon buttons with live spinners on every loaded model inside the **Models** route picker (`StudioRoutePickerPopover`), every live **Engine Card**, and the **Model Library**, plus a live UMA free-memory strip with **Eject / Eject All**.
+  - Added inline co-load (`arrow.down.circle`) controls in the Models picker (`exclusiveGPUSlot: false`) and smart UMA headroom detection in Local Engines so multiple small models can stay co-resident on multi-model engines (oMLX, Ollama, LM Studio) without evicting each other.
+  - Extended oMLX unload polling to 10s so large 100+ GB models finish unwiring Metal memory cleanly before UMA telemetry refreshes.
+
+### Improved
+- **Smooth Cross-Paragraph Text Selection (`Markdown.groupedSegments`, `MarkdownView`):**
+  - Consecutive prose blocks (headings, paragraphs, bullet/numbered lists, blockquotes, and rules) now render as a single unified `AttributedString` inside one selectable `Text` view, fixing the limitation where dragging to select text stopped at a single paragraph boundary.
+
 ## [2.3.5] - 2026-12-27 (Build 21)
 
 ### Fixed

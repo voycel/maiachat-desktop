@@ -12,15 +12,29 @@ struct MessageView: View {
     let regenerate: (() -> Void)?
     /// Opens an ephemeral side-chat seeded with this reply.
     var openSideChat: (() -> Void)? = nil
+    var isSelecting: Bool = false
+    var isSelected: Bool = false
+    var onToggleSelect: (() -> Void)? = nil
+    var onStartSelecting: (() -> Void)? = nil
     @Environment(AppModel.self) private var app
     @ViewState private var showReasoning = false
+    @ViewState private var copied = false
 
     var body: some View {
         if message.isUser { user } else { reply }
     }
 
     private var user: some View {
-        HStack {
+        HStack(alignment: .top, spacing: 8) {
+            if isSelecting {
+                Button { onToggleSelect?() } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 15))
+                        .foregroundStyle(isSelected ? Theme.accent : Theme.textMuted)
+                        .padding(.top, 10)
+                }
+                .buttonStyle(.plain)
+            }
             Spacer(minLength: 80)
             VStack(alignment: .trailing, spacing: 6) {
                 if !message.images.isEmpty {
@@ -41,6 +55,10 @@ struct MessageView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .background(Theme.userBubble, in: .rect(cornerRadius: Theme.bubbleRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.bubbleRadius)
+                                .strokeBorder(isSelected ? Theme.accent : Color.clear, lineWidth: 1.25)
+                        )
                 }
             }
             .frame(maxWidth: 560, alignment: .trailing)
@@ -49,6 +67,15 @@ struct MessageView: View {
 
     private var reply: some View {
         HStack(alignment: .top, spacing: 12) {
+            if isSelecting {
+                Button { onToggleSelect?() } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 15))
+                        .foregroundStyle(isSelected ? Theme.accent : Theme.textMuted)
+                        .padding(.top, 8)
+                }
+                .buttonStyle(.plain)
+            }
             AgentAvatar(emoji: agent.emoji, color: agent.color, status: working ? .working : .idle)
             VStack(alignment: .leading, spacing: 8) {
                 Text(message.agentName ?? agent.name).font(.headline)
@@ -71,6 +98,15 @@ struct MessageView: View {
                 if !working && !message.text.isEmpty { actions }
             }
             .frame(maxWidth: 720, alignment: .leading)
+            .padding(isSelected ? 10 : 0)
+            .background(
+                isSelected ? Theme.accentSubtle.opacity(0.35) : Color.clear,
+                in: RoundedRectangle(cornerRadius: Theme.cardRadius)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.cardRadius)
+                    .strokeBorder(isSelected ? Theme.accent : Color.clear, lineWidth: 1.25)
+            )
             Spacer(minLength: 0)
         }
     }
@@ -116,10 +152,31 @@ struct MessageView: View {
 
     private var actions: some View {
         HStack(spacing: 14) {
-            Button("Copy", systemImage: "doc.on.doc") {
+            Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(message.text, forType: .string)
+                copied = true
             }
+            .foregroundStyle(copied ? Theme.done : .secondary)
+            .help("Copy entire message")
+
+            Button("Save…", systemImage: "square.and.arrow.down") {
+                let firstLine = message.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? agent.name
+                _ = ExportFileSaver.saveMarkdownOrText(
+                    message.text,
+                    suggestedTitle: firstLine,
+                    fallbackBaseName: "maiachat-message",
+                    panelTitle: "Save Message"
+                )
+            }
+            .help("Save message as Markdown (.md) or Plain Text (.txt)")
+
+            if let onStartSelecting {
+                Button("Select Messages", systemImage: isSelected ? "checkmark.circle.fill" : "checklist", action: onStartSelecting)
+                    .foregroundStyle(isSelected ? Theme.accent : .secondary)
+                    .help("Select messages to copy or save together")
+            }
+
             ShareLink(item: message.text) { Label("Share", systemImage: "square.and.arrow.up") }
             Button("Read Aloud", systemImage: "speaker.wave.2") { app.readAloud(message.text) }
             if let openSideChat {
@@ -130,6 +187,10 @@ struct MessageView: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .foregroundStyle(.secondary)
-        .help("Copy, share, read aloud, open side chat or regenerate this reply")
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.8))
+            copied = false
+        }
     }
 }

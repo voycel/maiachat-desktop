@@ -81,7 +81,8 @@ enum StudioMessageStreamGrouper {
         messages: [LocalChatMessage],
         compactionHistory: [CompactionResult] = [],
         activeCompactionResult: CompactionResult? = nil,
-        showReasoning: Bool = false
+        showReasoning: Bool = false,
+        disableGrouping: Bool = false
     ) -> [StudioMessageStreamEntry] {
         let visible = messages.filter { $0.role != .system && $0.role != .tool }
         var entries: [StudioMessageStreamEntry] = []
@@ -125,7 +126,8 @@ enum StudioMessageStreamGrouper {
             let hasNarrativeText = !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let hasVisibleReasoning = showReasoning
                 && !(msg.reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let isCollapsibleToolTurn = msg.role == .assistant
+            let isCollapsibleToolTurn = !disableGrouping
+                && msg.role == .assistant
                 && roleInfo.role != "Orchestrator"
                 && hasToolCalls
                 && !hasNarrativeText
