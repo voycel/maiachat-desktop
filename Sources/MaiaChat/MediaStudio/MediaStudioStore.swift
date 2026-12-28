@@ -230,22 +230,32 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// True only when `model.url` lives directly under `~/AI-Models/media/images/` or `~/AI-Models/media/video/`.
+    /// Resolves the safe local Trash target URL for a discovered Media Studio model (or nil if on an external drive / remote / active in queue).
+    func trashTargetURL(for model: MediaModelDescriptor) -> URL? {
+        MediaModelScanner.trashTargetURL(for: model)
+    }
+
     func canTrashLocalModel(_ model: MediaModelDescriptor) -> Bool {
-        guard model.remoteID == nil else { return false }
-        let path = model.url.resolvingSymlinksInPath().standardizedFileURL.path
-        let allowedRoots = [standard[0], standard[1]].map { $0.resolvingSymlinksInPath().standardizedFileURL.path }
-        return allowedRoots.contains { root in path.hasPrefix(root + "/") && path != root }
+        guard trashTargetURL(for: model) != nil else { return false }
+        let inUse = queue.jobs.contains { job in
+            (job.state == .running || job.state == .queued) && job.request.model.id == model.id
+        }
+        return !inUse
     }
 
     func trashLocalModel(_ model: MediaModelDescriptor) {
-        guard canTrashLocalModel(model) else { return }
-        let target = model.url.resolvingSymlinksInPath().standardizedFileURL
+        guard canTrashLocalModel(model), let target = trashTargetURL(for: model) else { return }
         do {
             var trashedURL: NSURL?
             try FileManager.default.trashItem(at: target, resultingItemURL: &trashedURL)
-            if selectedID == model.id { selectedID = "" }
-            if selectedVideoID == model.id { selectedVideoID = "" }
+            if selectedID == model.id {
+                selectedID = ""
+                UserDefaults.standard.removeObject(forKey: "mediaPickedImage")
+            }
+            if selectedVideoID == model.id {
+                selectedVideoID = ""
+                UserDefaults.standard.removeObject(forKey: "mediaPickedVideo")
+            }
             status = "Moved \(model.name) to Trash"
             scan()
         } catch {

@@ -581,6 +581,28 @@ extension LocalEngineController {
         try await runMediaCommand(request.command(output: output), request: request, output: output, progress: progress)
     }
 
+    /// Extracts a concise, path-redacted error headline from engine stderr/stdout so users see the
+    /// real cause (e.g. `ValueError: text_encoder checkpoint mismatch`) without leaking local paths or prompts.
+    static func extractSanitizedEngineError(from output: String) -> String? {
+        let prefixes = ["ValueError:", "RuntimeError:", "FileNotFoundError:", "KeyError:", "OSError:", "AssertionError:", "InvalidBaseModel", "Error:"]
+        let lines = output
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard let matched = lines.last(where: { line in
+            prefixes.contains(where: { line.contains($0) })
+        }) else { return nil }
+        // Redact any absolute filesystem paths before returning.
+        let redacted = matched.replacingOccurrences(
+            of: #"(?:/[A-Za-z0-9._-]+){2,}"#,
+            with: "<path>",
+            options: .regularExpression
+        )
+        let clipped = redacted.count > 160 ? String(redacted.prefix(157)) + "…" : redacted
+        return clipped.isEmpty ? nil : clipped
+    }
+
     static func runMediaCommand(_ cmd: EngineLaunchCommand, request: MediaRequest, output: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         let process = Process()
         process.executableURL = URL(filePath: cmd.executable)
@@ -599,19 +621,25 @@ extension LocalEngineController {
         do { try process.run() } catch { throw MediaFailure("Could not start the engine. Rescan Media Engines.") }
         try await withTaskCancellationHandler {
             // Drain stdout and stderr together, including tqdm's carriage-return-only updates.
-            let (code, stage, reason) = await Task.detached(priority: .utility) {
+            let (code, stage, reason, errorDetail) = await Task.detached(priority: .utility) {
                 let stream = pipe.fileHandleForReading
                 var tail = ""
+                var recentDiagnostic = ""
                 var stage = ""
                 var reason: MLXStartupFailure.Reason?
-                // Never copy arbitrary engine output into the journal or API. It can
-                // contain a prompt, local paths or other private information.
+                // Never copy arbitrary engine output into the journal or API. Only extract a
+                // sanitized exception headline when the process exits non-zero.
                 let stages = ["Loading T5 encoder", "Encoding text", "Encoding input image",
                               "Loading transformer model", "Denoising", "Decoding with VAE"]
                 while true {
                     let data = stream.availableData
                     if data.isEmpty { break }
-                    tail += String(decoding: data, as: UTF8.self)
+                    let chunk = String(decoding: data, as: UTF8.self)
+                    tail += chunk
+                    recentDiagnostic += chunk
+                    if recentDiagnostic.count > 4096 {
+                        recentDiagnostic = String(recentDiagnostic.suffix(2048))
+                    }
                     if request.engine == .mlxVideo { reason = MLXStartupFailure.Reason.parse(tail) ?? reason }
                     if request.engine == .mlxVideo, let current = stages.last(where: { tail.contains($0) }) {
                         stage = current
@@ -626,7 +654,8 @@ extension LocalEngineController {
                     tail = String(tail.suffix(32))
                 }
                 process.waitUntilExit()
-                return (process.terminationStatus, stage, reason)
+                let diag = process.terminationStatus == 0 ? nil : Self.extractSanitizedEngineError(from: recentDiagnostic)
+                return (process.terminationStatus, stage, reason, diag)
             }.value
             try Task.checkCancellation()
             guard code == 0 else {
@@ -634,8 +663,9 @@ extension LocalEngineController {
                     throw MediaFailure("FFmpeg could not encode the MP4. Check the video encoder and free disk space.")
                 }
                 if request.engine == .mlxVideo { throw MLXStartupFailure(code: code, stage: stage, reason: reason) }
-                let context = stage.isEmpty ? "" : " (\(stage))"
-                throw MediaFailure("\(request.engine.rawValue) exited with code \(code)\(context). Check the local weights and settings, then retry.")
+                let context = [stage.isEmpty ? nil : stage, errorDetail].compactMap { $0 }.joined(separator: " · ")
+                let suffix = context.isEmpty ? "" : " (\(context))"
+                throw MediaFailure("\(request.engine.rawValue) exited with code \(code)\(suffix). Check the local weights and settings, then retry.")
             }
         } onCancel: {
             if process.isRunning { process.terminate() }

@@ -123,19 +123,26 @@ struct ModelSelector: View {
                             if let engine = model.compatibleEngines.first {
                                 Text(engine.rawValue).foregroundStyle(Theme.textSecondary)
                             }
+                            Spacer(minLength: 4)
+                            if !clean && store.canTrashLocalModel(model) {
+                                Button(role: .destructive) {
+                                    pendingTrash = model
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                        .font(.system(size: 11.5))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(store.scanning)
+                                .help("Move \(model.name) to macOS Trash to reclaim disk space")
+                            }
                         }
                         if model.status != .ready {
                             Text(model.detail).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-                            if !clean && store.canTrashLocalModel(model) {
+                            if !clean {
                                 HStack(spacing: 8) {
                                     Button("Reveal in Finder") {
                                         NSWorkspace.shared.activateFileViewerSelecting([model.url])
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-
-                                    Button("Move to Trash…", role: .destructive) {
-                                        pendingTrash = model
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
@@ -243,7 +250,8 @@ struct ModelSelector: View {
                 store.trashLocalModel(item)
             }
         } message: { item in
-            Text("Moves \(item.url.lastPathComponent) out of ~/AI-Models/media/ into macOS Trash so you can reclaim disk space.")
+            let targetName = store.trashTargetURL(for: item)?.lastPathComponent ?? item.url.lastPathComponent
+            Text("Moves \(targetName) to macOS Trash so you can reclaim disk space.")
         }
     }
 

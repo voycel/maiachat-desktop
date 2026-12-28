@@ -104,13 +104,14 @@ struct MediaDownloadAndScanRegressionTests {
         try put(root, "\(chatr)/vae/0.safetensors")
         try put(root, "\(chatr)/processor/tokenizer.json", "{}")
 
-        // 4. Qwen-Image-2.1-Heretic-mlx-4bit (NO model_index.json, uses processor/ instead of tokenizer/)
-        let heretic = "images/Qwen-Image-2.1-Heretic-mlx-4bit"
-        try put(root, "\(heretic)/transformer/config.json", #"{"_class_name":"QwenImage21Transformer2DModel"}"#)
-        try put(root, "\(heretic)/transformer/0.safetensors")
-        try put(root, "\(heretic)/text_encoder/0.safetensors")
-        try put(root, "\(heretic)/vae/0.safetensors")
-        try put(root, "\(heretic)/processor/tokenizer.json", "{}")
+        // 4. Qwen-Image-2.1 without model_index.json, valid processor/ and complete norm.weight
+        let completeNoIndex = "images/Qwen-Image-2.1-Valid-mlx-4bit"
+        try put(root, "\(completeNoIndex)/transformer/config.json", #"{"_class_name":"QwenImage21Transformer2DModel"}"#)
+        try put(root, "\(completeNoIndex)/transformer/0.safetensors")
+        try put(root, "\(completeNoIndex)/text_encoder/0.safetensors")
+        try put(root, "\(completeNoIndex)/text_encoder/model.safetensors.index.json", #"{"weight_map":{"language_model.layers.0.input_layernorm.weight":"0.safetensors","language_model.norm.weight":"0.safetensors"}}"#)
+        try put(root, "\(completeNoIndex)/vae/0.safetensors")
+        try put(root, "\(completeNoIndex)/processor/tokenizer.json", "{}")
 
         let scanner = MediaModelScanner(
             roots: [root.appending(path: "images")],
@@ -137,14 +138,50 @@ struct MediaDownloadAndScanRegressionTests {
         #expect(chatrModel.mfluxBase == "qwen-image-2.1")
         #expect(chatrModel.commandName == "mflux-generate-qwen-2.1")
 
-        let hereticModel = try #require(models.first { $0.name == "Qwen-Image-2.1-Heretic-mlx-4bit" })
-        #expect(hereticModel.mfluxBase == "qwen-image-2.1")
-        #expect(hereticModel.commandName == "mflux-generate-qwen-2.1")
+        let validNoIdx = try #require(models.first { $0.name == "Qwen-Image-2.1-Valid-mlx-4bit" })
+        #expect(validNoIdx.mfluxBase == "qwen-image-2.1")
+        #expect(validNoIdx.commandName == "mflux-generate-qwen-2.1")
+    }
+
+    @Test func qwen21ForkExportMissingNormWeightIsFlaggedUnsupportedAndSanitizedErrorExtractsCause() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "media-qwen21-fork-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Exact layout of vanch007/Qwen-Image-2.1-Heretic-mlx-8bit (missing language_model.norm.weight)
+        let forkDir = "images/Qwen-Image-2.1-Heretic-mlx-8bit"
+        try put(root, "\(forkDir)/transformer/config.json", #"{"_class_name":"QwenImage21Transformer2DModel"}"#)
+        try put(root, "\(forkDir)/transformer/0.safetensors")
+        try put(root, "\(forkDir)/text_encoder/0.safetensors")
+        try put(root, "\(forkDir)/text_encoder/model.safetensors.index.json", #"{"weight_map":{"language_model.layers.0.input_layernorm.weight":"0.safetensors"}}"#)
+        try put(root, "\(forkDir)/vae/0.safetensors")
+        try put(root, "\(forkDir)/processor/tokenizer.json", "{}")
+
+        let scanner = MediaModelScanner(
+            roots: [root.appending(path: "images")],
+            commands: Self.allMFLUXCommands,
+            available: .max
+        )
+        let models = scanner.scan()
+        let forkModel = try #require(models.first)
+        #expect(forkModel.status == .unsupported)
+        #expect(forkModel.detail.contains("norm.weight"))
+
+        let traceback = """
+        Traceback (most recent call last):
+          File "/Users/alice/.local/bin/mflux-generate-qwen-2.1", line 10, in <module>
+        ValueError: text_encoder checkpoint mismatch at /Users/alice/AI-Models/model: missing=['norm.weight'], unexpected=[], shapes=[]
+        """
+        let extracted = try #require(LocalEngineController.extractSanitizedEngineError(from: traceback))
+        #expect(extracted.contains("text_encoder checkpoint mismatch"))
+        #expect(extracted.contains("norm.weight"))
+        #expect(!extracted.contains("/Users/alice"))
     }
 
     @Test func curatedCatalogContainsNoBrokenMultiQuantOrUnsupportedRepos() throws {
         let brokenRepos: Set<String> = [
             "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized",
+            "vanch007/Qwen-Image-2.1-Heretic-mlx-4bit",
+            "vanch007/Qwen-Image-2.1-Heretic-mlx-8bit",
             "lodestones/Chroma1-HD",
             "unsloth/LTX-2-GGUF",
             "DoorZekor/WAN2.2-14B-Rapid-AllInOne-GGUF-NSFW-v10",
@@ -243,5 +280,63 @@ struct MediaDownloadAndScanRegressionTests {
             gated: false
         )
         #expect(!ltxPack.isCompatible)
+    }
+
+    @Test func trashTargetURLResolvesSafeModelFoldersAndRejectsExternalOrHiddenPaths() {
+        let fakeHome = URL(filePath: "/private/tmp/maia-trash-home")
+        func makeDesc(_ path: String, remoteID: String? = nil) -> MediaModelDescriptor {
+            var d = MediaModelDescriptor(
+                url: URL(filePath: path),
+                name: "test",
+                modality: .image,
+                family: .qwen,
+                format: "safetensors",
+                requiredComponents: [],
+                estimatedBytes: 100,
+                compatibleEngines: [.mflux],
+                status: .ready,
+                detail: "",
+                mfluxBase: "qwen-image-2.1"
+            )
+            d.remoteID = remoteID
+            return d
+        }
+
+        // Media images folder
+        let imgTarget = MediaModelScanner.trashTargetURL(
+            for: makeDesc("/private/tmp/maia-trash-home/AI-Models/media/images/ChatR-8bit"),
+            home: fakeHome,
+            environment: [:]
+        )
+        #expect(imgTarget?.path == "/private/tmp/maia-trash-home/AI-Models/media/images/ChatR-8bit")
+
+        // Nested video weight file resolves up to its model folder, NOT media/video itself
+        let vidTarget = MediaModelScanner.trashTargetURL(
+            for: makeDesc("/private/tmp/maia-trash-home/AI-Models/media/video/Wan-2.2-TI2V-5B/wan2.2_ti2v_5B_fp16.safetensors"),
+            home: fakeHome,
+            environment: [:]
+        )
+        #expect(vidTarget?.path == "/private/tmp/maia-trash-home/AI-Models/media/video/Wan-2.2-TI2V-5B")
+
+        // Legacy ~/AI-Models/images folder
+        let legacyTarget = MediaModelScanner.trashTargetURL(
+            for: makeDesc("/private/tmp/maia-trash-home/AI-Models/images/qwen-image-2-1-turbo-mflux-q4"),
+            home: fakeHome,
+            environment: [:]
+        )
+        #expect(legacyTarget?.path == "/private/tmp/maia-trash-home/AI-Models/images/qwen-image-2-1-turbo-mflux-q4")
+
+        // HF hub snapshot resolves up to top-level models--* repo folder
+        let hfTarget = MediaModelScanner.trashTargetURL(
+            for: makeDesc("/private/tmp/maia-trash-home/AI-Models/hf-cache/hub/models--mflux-community--qwen-image-2-1-turbo-mflux-q4/snapshots/abc123"),
+            home: fakeHome,
+            environment: [:]
+        )
+        #expect(hfTarget?.path == "/private/tmp/maia-trash-home/AI-Models/hf-cache/hub/models--mflux-community--qwen-image-2-1-turbo-mflux-q4")
+
+        // Hidden runtime directories, external drives, and remote models must NEVER be trashable
+        #expect(MediaModelScanner.trashTargetURL(for: makeDesc("/private/tmp/maia-trash-home/AI-Models/media/video/.engines/ComfyUI"), home: fakeHome, environment: [:]) == nil)
+        #expect(MediaModelScanner.trashTargetURL(for: makeDesc("/Volumes/M2HDD/LLM Models/foo"), home: fakeHome, environment: [:]) == nil)
+        #expect(MediaModelScanner.trashTargetURL(for: makeDesc("/private/tmp/maia-trash-home/AI-Models/media/images/x", remoteID: "remote"), home: fakeHome, environment: [:]) == nil)
     }
 }

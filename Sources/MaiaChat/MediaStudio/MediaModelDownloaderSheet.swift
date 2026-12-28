@@ -25,6 +25,7 @@ struct MediaModelDownloaderSheet: View {
     @ViewState private var query = ""
     @ViewState private var customRepoID = ""
     @ViewState private var didInit = false
+    @ViewState private var pendingTrash: MediaModelDescriptor?
 
     private var filteredEntries: [MediaDownloadCatalogEntry] {
         let profile: MediaModelContentProfile? = switch profileFilter {
@@ -99,6 +100,19 @@ struct MediaModelDownloaderSheet: View {
                 didInit = true
                 modality = initialModality
             }
+        }
+        .confirmationDialog(
+            "Move \(pendingTrash?.name ?? "model") to Trash?",
+            isPresented: Binding(get: { pendingTrash != nil }, set: { if !$0 { pendingTrash = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingTrash
+        ) { item in
+            Button("Move to Trash", role: .destructive) {
+                store.trashLocalModel(item)
+            }
+        } message: { item in
+            let folder = store.trashTargetURL(for: item)?.lastPathComponent ?? item.url.lastPathComponent
+            Text("Moves \(folder) to macOS Trash so you can reclaim disk space.")
         }
     }
 
@@ -199,12 +213,10 @@ struct MediaModelDownloaderSheet: View {
         .background(Theme.sidebarBackground)
     }
 
-    private func entryRow(_ entry: MediaDownloadCatalogEntry) -> some View {
-        let totalRAM = Int(app.engineStore.memory.totalGB.rounded())
-        let fitsMac = totalRAM == 0 || totalRAM >= entry.recommendedRAMGB
+    private func matchingLocalModel(for entry: MediaDownloadCatalogEntry) -> MediaModelDescriptor? {
         let folderKey = entry.resolvedFolderName
         let repoSlug = HuggingFaceCatalog.sanitizedFolderName(for: entry.repoID)
-        let alreadyLocal = store.models.contains { model in
+        return store.models.first { model in
             guard model.modality == entry.modality && (model.status == .ready || model.status == .memory) else { return false }
             let path = model.url.path
             return path.localizedCaseInsensitiveContains("/\(folderKey)")
@@ -212,6 +224,12 @@ struct MediaModelDownloaderSheet: View {
                 || path.localizedCaseInsensitiveContains("/\(repoSlug)")
                 || model.name.localizedCaseInsensitiveContains(repoSlug)
         }
+    }
+
+    private func entryRow(_ entry: MediaDownloadCatalogEntry) -> some View {
+        let totalRAM = Int(app.engineStore.memory.totalGB.rounded())
+        let fitsMac = totalRAM == 0 || totalRAM >= entry.recommendedRAMGB
+        let localModel = matchingLocalModel(for: entry)
         let isThisDownloading = store.isDownloadingModel && store.activeDownloadRepoID == entry.repoID
 
         return HStack(alignment: .top, spacing: Theme.space3) {
@@ -266,13 +284,24 @@ struct MediaModelDownloaderSheet: View {
                 .controlSize(.small)
                 .help("View \(entry.repoID) on Hugging Face")
 
-                if alreadyLocal {
+                if let localModel {
                     StudioTag(
                         text: "On Disk",
                         foreground: Theme.done,
                         background: Theme.done.opacity(0.14),
                         border: Theme.done.opacity(0.3)
                     )
+                    if !app.broadcastCleanMode && store.canTrashLocalModel(localModel) {
+                        Button(role: .destructive) {
+                            pendingTrash = localModel
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(store.isDownloadingModel || store.scanning)
+                        .help("Move \(entry.displayName) to Trash")
+                    }
                 } else if isThisDownloading {
                     HStack(spacing: 5) {
                         ProgressView().controlSize(.mini)

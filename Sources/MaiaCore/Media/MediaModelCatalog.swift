@@ -221,7 +221,7 @@ public enum MediaModelDownloadCatalog {
             summary: "High-fidelity 8-bit Qwen-Image 2.1 Turbo complete MFLUX pipeline"
         ),
 
-        // MARK: Images — Uncensored / Open Community (100% single-model complete MFLUX pipelines, ungated)
+        // MARK: Images — Uncensored / Open Community (100% single-model complete MFLUX pipelines, exact weight-key parity)
         MediaDownloadCatalogEntry(
             id: "chatr-qwen-image-21-uncensored-mlx-8bit",
             displayName: "Qwen-Image 2.1 Uncensored Omni (MLX 8-bit)",
@@ -233,7 +233,7 @@ public enum MediaModelDownloadCatalog {
             recommendedRAMGB: 32,
             gated: false,
             licenseLabel: "Community Open",
-            summary: "Complete Apple-Silicon MFLUX 8-bit build of ChatR's Qwen-Image 2.1 Uncensored Omni (includes VAE & Qwen3-VL encoder)"
+            summary: "Complete Apple-Silicon MFLUX 8-bit build of ChatR's Qwen-Image 2.1 Uncensored Omni (100% official MFLUX weight parity)"
         ),
         MediaDownloadCatalogEntry(
             id: "sakura-qwen-image-21-turbo-uncensored-mflux-4bit",
@@ -246,33 +246,7 @@ public enum MediaModelDownloadCatalog {
             recommendedRAMGB: 24,
             gated: false,
             licenseLabel: "Community Open",
-            summary: "Fast 4-bit uncensored Qwen-Image 2.1 Turbo complete MFLUX pipeline (8 steps)"
-        ),
-        MediaDownloadCatalogEntry(
-            id: "qwen-image-21-heretic-mlx-4bit",
-            displayName: "Qwen-Image 2.1 Heretic Uncensored (MLX 4-bit)",
-            repoID: "vanch007/Qwen-Image-2.1-Heretic-mlx-4bit",
-            modality: .image,
-            contentProfile: .uncensored,
-            engineLabel: "MFLUX · Apple Silicon",
-            approxSizeGB: 10.3,
-            recommendedRAMGB: 24,
-            gated: false,
-            licenseLabel: "Community Open",
-            summary: "Compact 4-bit uncensored Qwen-Image 2.1 Heretic fine-tune packaged for MFLUX"
-        ),
-        MediaDownloadCatalogEntry(
-            id: "qwen-image-21-heretic-mlx-8bit",
-            displayName: "Qwen-Image 2.1 Heretic Uncensored (MLX 8-bit)",
-            repoID: "vanch007/Qwen-Image-2.1-Heretic-mlx-8bit",
-            modality: .image,
-            contentProfile: .uncensored,
-            engineLabel: "MFLUX · Apple Silicon",
-            approxSizeGB: 17.8,
-            recommendedRAMGB: 32,
-            gated: false,
-            licenseLabel: "Community Open",
-            summary: "Higher-precision 8-bit uncensored Qwen-Image 2.1 Heretic complete MFLUX pipeline"
+            summary: "Fast 4-bit uncensored Qwen-Image 2.1 Turbo complete MFLUX pipeline (8 steps, 100% official MFLUX weight parity)"
         ),
 
         // MARK: Video — Standard / Base (100% verified single-model targeted bundles matching VideoWeights)
@@ -645,13 +619,39 @@ public enum MediaModelDownloadCatalog {
                     totalBytes += UInt64(size.int64Value)
                 }
             }
-            return evaluateRemoteRepoFiles(
+            let initial = evaluateRemoteRepoFiles(
                 repoID: repoID,
                 modality: modality,
                 filenames: filenames,
                 totalBytes: totalBytes,
                 gated: gated && (hfToken?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             )
+            // Extra check for Qwen-Image 2.1 MLX repos: catch non-official fork exports missing `norm.weight`.
+            if initial.isCompatible && modality == .image
+                && filenames.contains("text_encoder/model.safetensors.index.json")
+                && (repoID.lowercased().contains("qwen-image-2.1") || repoID.lowercased().contains("qwen-image-2-1") || filenames.contains("processor/tokenizer.json")),
+               let idxURL = URL(string: "https://huggingface.co/\(encodedRepo)/resolve/main/text_encoder/model.safetensors.index.json") {
+                var idxReq = URLRequest(url: idxURL, timeoutInterval: 10)
+                idxReq.setValue("MaiaChat-Desktop/2.3", forHTTPHeaderField: "User-Agent")
+                if let token = hfToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+                    idxReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                }
+                if let (idxData, idxResp) = try? await URLSession.shared.data(for: idxReq),
+                   (idxResp as? HTTPURLResponse)?.statusCode == 200,
+                   let idxJSON = try? JSONSerialization.jsonObject(with: idxData) as? [String: Any],
+                   let weightMap = idxJSON["weight_map"] as? [String: String],
+                   MediaModelScanner.isIncompleteQwen21TextEncoderWeightMap(weightMap) {
+                    return MediaRemoteRepoPreflight(
+                        repoID: repoID,
+                        totalBytes: totalBytes,
+                        fileCount: filenames.count,
+                        verdict: .incompatible(
+                            reason: "Incompatible Qwen-Image 2.1 text encoder (missing norm.weight — exported by a non-official MFLUX fork and rejected by official MFLUX). Choose one of the verified models from the catalog instead."
+                        )
+                    )
+                }
+            }
+            return initial
         } catch {
             return MediaRemoteRepoPreflight(
                 repoID: repoID,

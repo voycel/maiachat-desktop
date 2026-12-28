@@ -90,6 +90,55 @@ public struct MediaModelScanner: Sendable {
                 base.appending(path: "hf-cache/hub"), home.appending(path: ".cache/huggingface/hub")]
     }
 
+    /// Resolves the exact safe local model folder/file to move to Trash for a discovered `MediaModelDescriptor`.
+    /// Strictly scoped to direct model entries inside MaiaChat's local media folders (`~/AI-Models/media/{images,video}`,
+    /// legacy `~/AI-Models/{images,video}`) or top-level Hugging Face repo folders (`models--*` under `hf-cache/hub`
+    /// or `~/.cache/huggingface/hub`). Never targets external drives, hidden runtime dirs (`.engines`, `.hf-cache`),
+    /// or any root folder itself.
+    public static func trashTargetURL(
+        for model: MediaModelDescriptor,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL? {
+        guard model.remoteID == nil else { return nil }
+        let path = model.url.resolvingSymlinksInPath().standardizedFileURL.path
+        let base = LocalEngineScanner.defaultAIModelsDirectory(homeDirectory: home, environment: environment)
+            .resolvingSymlinksInPath().standardizedFileURL
+
+        let mediaRoots = [
+            base.appending(path: "media/images"),
+            base.appending(path: "media/video"),
+            base.appending(path: "images"),
+            base.appending(path: "video"),
+        ].map { $0.resolvingSymlinksInPath().standardizedFileURL }
+
+        for root in mediaRoots {
+            let prefix = root.path + "/"
+            guard path.hasPrefix(prefix) else { continue }
+            let remainder = String(path.dropFirst(prefix.count))
+            guard let topName = remainder.split(separator: "/").first.map(String.init),
+                  !topName.isEmpty,
+                  !topName.hasPrefix(".") else { return nil }
+            return root.appending(path: topName)
+        }
+
+        let hubRoots = [
+            base.appending(path: "hf-cache/hub"),
+            home.appending(path: ".cache/huggingface/hub"),
+        ].map { $0.resolvingSymlinksInPath().standardizedFileURL }
+
+        for hub in hubRoots {
+            let prefix = hub.path + "/"
+            guard path.hasPrefix(prefix) else { continue }
+            let remainder = String(path.dropFirst(prefix.count))
+            guard let topName = remainder.split(separator: "/").first.map(String.init),
+                  topName.hasPrefix("models--") else { return nil }
+            return hub.appending(path: topName)
+        }
+
+        return nil
+    }
+
     private var fm: FileManager { .default }
     public static let driveExtensions = ["gguf", "safetensors", "ckpt", "bin", "mlx"]
     private var extensions: [String] { Self.driveExtensions }
@@ -264,6 +313,15 @@ public struct MediaModelScanner: Sendable {
         )
     }
 
+    /// Detects non-official MFLUX fork exports of Qwen-Image 2.1 (e.g. `vanch007/mflux`) that strip
+    /// `language_model.norm.weight` / `norm.weight` and fail official MFLUX's `_validate_weights` check.
+    public static func isIncompleteQwen21TextEncoderWeightMap(_ weightMap: [String: String]) -> Bool {
+        guard !weightMap.isEmpty else { return false }
+        let looksLikeQwenLM = weightMap.keys.contains(where: { $0.hasPrefix("language_model.layers.") || $0.hasPrefix("layers.") })
+        guard looksLikeQwenLM else { return false }
+        return weightMap["language_model.norm.weight"] == nil && weightMap["norm.weight"] == nil
+    }
+
     private func inspect(_ url: URL, name: String, hint: MediaModelDescriptor.Modality?) -> MediaModelDescriptor? {
         let single = extensions.contains(url.pathExtension.lowercased())
         let index = single ? [:] : json(url.appending(path: "model_index.json"))
@@ -358,9 +416,18 @@ public struct MediaModelScanner: Sendable {
             case .diffusers, .mlxVideo, .remote: false
             }
         }
+        let qwen21MissingNorm: Bool = {
+            guard pipeline, family == .qwen, base?.hasPrefix("qwen-image-2.1") == true else { return false }
+            let idx = json(url.appending(path: "text_encoder/model.safetensors.index.json"))
+            guard let weightMap = idx["weight_map"] as? [String: String] else { return false }
+            return Self.isIncompleteQwen21TextEncoderWeightMap(weightMap)
+        }()
         let status: MediaModelDescriptor.Status
         let detail: String
-        if family == .unknown || ["ckpt", "mlx", "bin"].contains(format) {
+        if qwen21MissingNorm {
+            status = .unsupported
+            detail = "Incompatible Qwen-Image 2.1 text encoder (missing norm.weight — exported by a non-official MFLUX fork). Download a verified MFLUX model instead."
+        } else if family == .unknown || ["ckpt", "mlx", "bin"].contains(format) {
             status = .unsupported
             detail = "Use a recognised pipeline or a supported SafeTensors checkpoint."
         } else if !missing.isEmpty {

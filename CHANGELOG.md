@@ -4,6 +4,20 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.8] - 2026-12-28 (Build 24)
+
+### Added
+- **In-app Model Deletion (Move to Trash) across Media Studio & Local Engines (`MediaModelScanner`, `MediaStudioStore`, `MediaModelControls`, `MediaModelDownloaderSheet`, `LocalEngineStore`, `LocalEngineHubView`):**
+  - Added confirmation-gated **Delete** (`trash`) buttons directly in the Media Studio model selector (for any local Ready, Missing, or Unsupported model), inside the **Download Local Image & Video Models** sheet next to `On Disk` models, in **Media Engines → Discovered models**, and on unloaded internal-SSD models in **Local Engines → Model Library**.
+  - Safely resolves nested video weight files and Hugging Face cache snapshots to their exact model folder (`~/AI-Models/media/{images,video}/<model>`, legacy `~/AI-Models/{images,video}/<model>`, `~/AI-Models/hf-cache/hub/models--*`, or `~/AI-Models/{mlx,gguf,stq,hf}/<model>` including split-shard GGUFs) and moves them to macOS Trash while blocking active queue/loaded models, hidden runtime dirs, and external drives.
+
+### Fixed
+- **Removed non-official MFLUX fork Qwen-Image 2.1 models & added weight-map validation (`MediaModelCatalog`, `MediaModelScanner`):**
+  - Removed `vanch007/Qwen-Image-2.1-Heretic-mlx-4bit` and `8bit` from the curated catalog (exported by a custom MFLUX fork without `language_model.norm.weight`, which fails official MFLUX 0.25's `_validate_weights`).
+  - Added `isIncompleteQwen21TextEncoderWeightMap(_:)` checks in both `MediaModelScanner` and custom-repo preflight so any fork-exported Qwen-Image 2.1 checkpoint missing `norm.weight` is immediately flagged `Unsupported` instead of appearing `Ready`.
+- **Sanitized engine diagnostics in Media Studio Queue (`MediaGeneration`):**
+  - `LocalEngineController.runMediaCommand` now surfaces a path-redacted exception headline (e.g. `ValueError: text_encoder checkpoint mismatch`) on non-zero engine exits instead of only showing a generic exit code.
+
 ## [2.3.7] - 2026-12-28 (Build 23)
 
 ### Fixed

@@ -412,6 +412,79 @@ final class LocalEngineStore {
         }
     }
 
+    /// Returns true if `model` is an unloaded local file/folder inside `~/AI-Models/` that can safely be moved to Trash.
+    func canTrashModel(_ model: LocalModelEntry) -> Bool {
+        guard !model.isLoaded, model.storageLocation == .internalSSD else { return false }
+        return trashTargetURLs(for: model).isEmpty == false
+    }
+
+    /// Resolves the exact file(s) or model folder inside `~/AI-Models/` to move to Trash (including sibling split GGUF shards).
+    func trashTargetURLs(for model: LocalModelEntry) -> [URL] {
+        let fm = FileManager.default
+        let base = LocalEngineScanner.defaultAIModelsDirectory().resolvingSymlinksInPath().standardizedFileURL
+        let rawURL = URL(fileURLWithPath: model.path).resolvingSymlinksInPath().standardizedFileURL
+        guard fm.fileExists(atPath: rawURL.path) else { return [] }
+
+        let allowedSubroots = ["mlx", "gguf", "stq", "hf", "models"].map {
+            base.appending(path: $0).resolvingSymlinksInPath().standardizedFileURL
+        }
+        let hubRoot = base.appending(path: "hf-cache/hub").resolvingSymlinksInPath().standardizedFileURL
+
+        if rawURL.path.hasPrefix(hubRoot.path + "/") {
+            let rem = String(rawURL.path.dropFirst(hubRoot.path.count + 1))
+            guard let top = rem.split(separator: "/").first.map(String.init), top.hasPrefix("models--") else { return [] }
+            return [hubRoot.appending(path: top)]
+        }
+
+        for root in allowedSubroots {
+            let prefix = root.path + "/"
+            guard rawURL.path.hasPrefix(prefix) else { continue }
+            let rem = String(rawURL.path.dropFirst(prefix.count))
+            let parts = rem.split(separator: "/").map(String.init)
+            guard let top = parts.first, !top.isEmpty, !top.hasPrefix(".") else { return [] }
+            let topURL = root.appending(path: top)
+            // If nested inside a dedicated model folder (e.g. ~/AI-Models/mlx/Qwen-32B/...), trash that folder.
+            if parts.count > 1 {
+                return [topURL]
+            }
+            // If a direct split-shard GGUF file (e.g. foo-00001-of-00002.gguf), trash all sibling shards too.
+            let name = topURL.lastPathComponent
+            if name.lowercased().hasSuffix(".gguf"),
+               let regex = try? NSRegularExpression(pattern: #"^(.*)-\d{5}-of-(\d{5})\.gguf$"#, options: [.caseInsensitive]),
+               let match = regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+               match.numberOfRanges >= 3,
+               let stemRange = Range(match.range(at: 1), in: name),
+               let totalRange = Range(match.range(at: 2), in: name) {
+                let stem = String(name[stemRange])
+                let total = String(name[totalRange])
+                let siblings = ((try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []).filter { item in
+                    let n = item.lastPathComponent
+                    return n.hasPrefix(stem + "-") && n.lowercased().hasSuffix("-of-\(total).gguf")
+                }
+                if !siblings.isEmpty { return siblings.sorted { $0.path < $1.path } }
+            }
+            return [topURL]
+        }
+        return []
+    }
+
+    func trashModel(_ model: LocalModelEntry) async {
+        guard canTrashModel(model) else { return }
+        let targets = trashTargetURLs(for: model)
+        guard !targets.isEmpty else { return }
+        error = nil
+        do {
+            for target in targets {
+                var trashed: NSURL?
+                try FileManager.default.trashItem(at: target, resultingItemURL: &trashed)
+            }
+            notice = "Moved \(model.name) to Trash"
+            await rescan()
+        } catch {
+            self.error = "Could not move \(model.name) to Trash: \(error.localizedDescription)"
+        }
+    }
+
     // MARK: - Updates & CLI Bridging
 
     func updateEngine(_ engineID: EngineID) {

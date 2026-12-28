@@ -46,6 +46,7 @@ struct LocalEngineHubView: View {
     @ViewState private var loaderTarget: LoaderSheetTarget?
     @ViewState private var cliLauncherEngineID: EngineID?
     @ViewState private var showHuggingFaceDownloader = false
+    @ViewState private var pendingTrashModel: LocalModelEntry?
 
     private var store: LocalEngineStore { app.engineStore }
 
@@ -120,6 +121,18 @@ struct LocalEngineHubView: View {
         .sheet(item: $engineStore.actionLog) { _ in
             EngineActionLogSheet()
                 .environment(app)
+        }
+        .confirmationDialog(
+            "Move \(pendingTrashModel?.name ?? "model") to Trash?",
+            isPresented: Binding(get: { pendingTrashModel != nil }, set: { if !$0 { pendingTrashModel = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingTrashModel
+        ) { item in
+            Button("Move to Trash", role: .destructive) {
+                Task { await store.trashModel(item) }
+            }
+        } message: { item in
+            Text("Moves \(item.name) (\(item.formattedSize)) from ~/AI-Models/ to macOS Trash to reclaim disk space.")
         }
         .task {
             if store.lastScanDate == nil {
@@ -897,9 +910,20 @@ struct LocalEngineHubView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+
+                    if !app.broadcastCleanMode && store.canTrashModel(model) {
+                        Button(role: .destructive) {
+                            pendingTrashModel = model
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Move \(model.name) to macOS Trash")
+                    }
                 }
             }
-            .frame(width: 196, alignment: .trailing)
+            .frame(width: 228, alignment: .trailing)
         }
         .padding(.horizontal, Theme.space4)
         .padding(.vertical, 10)

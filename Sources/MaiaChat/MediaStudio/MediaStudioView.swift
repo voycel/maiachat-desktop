@@ -459,7 +459,8 @@ struct MediaModelRow: View {
                 store?.trashLocalModel(model)
             }
         } message: {
-            Text("Moves \(model.url.lastPathComponent) out of ~/AI-Models/media/ into macOS Trash.")
+            let folder = store?.trashTargetURL(for: model)?.lastPathComponent ?? model.url.lastPathComponent
+            Text("Moves \(folder) to macOS Trash so you can reclaim disk space.")
         }
     }
 }
