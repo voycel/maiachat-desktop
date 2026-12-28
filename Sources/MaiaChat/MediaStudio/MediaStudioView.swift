@@ -361,6 +361,7 @@ struct MediaModelRow: View {
     @Environment(AppModel.self) private var app
     let model: MediaModelDescriptor
     var store: MediaStudioStore? = nil
+    @ViewState private var confirmTrash = false
 
     private var clean: Bool { app.broadcastCleanMode }
     private var isCopyingThis: Bool { store?.copyingModelID == model.id }
@@ -415,6 +416,14 @@ struct MediaModelRow: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+
+                        if store.canTrashLocalModel(model) {
+                            Button("Move to Trash…", role: .destructive) {
+                                confirmTrash = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                     }
                     if model.externalColdLoad == true && !clean {
                         if isCopyingThis {
@@ -440,6 +449,17 @@ struct MediaModelRow: View {
                 }
                 .padding(.top, 4)
             }
+        }
+        .confirmationDialog(
+            "Move \(model.name) to Trash?",
+            isPresented: $confirmTrash,
+            titleVisibility: .visible
+        ) {
+            Button("Move to Trash", role: .destructive) {
+                store?.trashLocalModel(model)
+            }
+        } message: {
+            Text("Moves \(model.url.lastPathComponent) out of ~/AI-Models/media/ into macOS Trash.")
         }
     }
 }

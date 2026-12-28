@@ -5,7 +5,8 @@ extension EngineDescriptor {
         switch engine {
         case .remote: []
         case .mflux: ["mflux-generate-z-image-turbo", "mflux-generate-z-image", "mflux-generate-qwen-2.1",
-                      "mflux-generate-qwen", "mflux-generate"]
+                      "mflux-generate-qwen", "mflux-generate-flux2", "mflux-generate-ernie-image-turbo",
+                      "mflux-generate-ernie-image", "mflux-generate"]
         case .sd: ["sd-cli", "sd", "sd-server"]
         case .comfy: ["comfy"]
         case .mlxVideo: ["mlx_video.wan_2.generate"]

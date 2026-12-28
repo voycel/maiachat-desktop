@@ -13,6 +13,8 @@ import UniformTypeIdentifiers
     var activeDownloadDestination: String?
     var downloadLines: [String] = []
     var isDownloadingModel = false
+    var isCheckingDownloadRepo = false
+    var downloadPreflightMessage: String?
     var downloadSucceeded: Bool?
     var advanced = false
     @ObservationIgnored private var modelDownloadTask: Task<Void, Never>?
@@ -129,25 +131,58 @@ import UniformTypeIdentifiers
         showEngines = false
     }
 
-    func startModelDownload(repoID rawRepoID: String, modality targetModality: MediaModelDescriptor.Modality) {
-        let trimmed = rawRepoID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isDownloadingModel else { return }
-
+    func startModelDownload(entry: MediaDownloadCatalogEntry) {
+        guard !isDownloadingModel && !isCheckingDownloadRepo else { return }
+        downloadPreflightMessage = nil
         let plan: MediaModelDownloadPlan
         do {
-            plan = try MediaModelDownloadCatalog.makeDownloadPlan(repoID: trimmed, modality: targetModality)
+            plan = try MediaModelDownloadCatalog.makeDownloadPlan(entry: entry)
         } catch {
             downloadLines = [error.localizedDescription]
             downloadSucceeded = false
             return
         }
+        runModelDownload(plan: plan, displayTitle: entry.displayName)
+    }
 
+    func startModelDownload(repoID rawRepoID: String, modality targetModality: MediaModelDescriptor.Modality) {
+        let trimmed = rawRepoID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isDownloadingModel && !isCheckingDownloadRepo else { return }
+        downloadPreflightMessage = nil
+
+        if let curated = MediaModelDownloadCatalog.all.first(where: {
+            $0.repoID.caseInsensitiveCompare(trimmed) == .orderedSame && $0.modality == targetModality
+        }) {
+            startModelDownload(entry: curated)
+            return
+        }
+
+        isCheckingDownloadRepo = true
+        Task { [weak self] in
+            guard let self else { return }
+            let preflight = await MediaModelDownloadCatalog.inspectRemoteRepo(repoID: trimmed, modality: targetModality)
+            self.isCheckingDownloadRepo = false
+            switch preflight.verdict {
+            case .compatible:
+                do {
+                    let plan = try MediaModelDownloadCatalog.makeDownloadPlan(repoID: trimmed, modality: targetModality)
+                    self.runModelDownload(plan: plan, displayTitle: trimmed)
+                } catch {
+                    self.downloadPreflightMessage = error.localizedDescription
+                }
+            case .incompatible(let reason), .gatedAccessRequired(let reason), .lookupFailed(let reason):
+                self.downloadPreflightMessage = reason
+            }
+        }
+    }
+
+    private func runModelDownload(plan: MediaModelDownloadPlan, displayTitle: String) {
         activeDownloadRepoID = plan.repoID
         activeDownloadDestination = plan.destinationDirectory.path
-        downloadLines = ["Downloading \(plan.repoID) → \(plan.destinationDirectory.path)"]
+        downloadLines = ["Downloading \(displayTitle) (\(plan.repoID)) → \(plan.destinationDirectory.path)"]
         downloadSucceeded = nil
         isDownloadingModel = true
-        status = "Downloading \(plan.repoID) in background…"
+        status = "Downloading \(displayTitle) in background…"
 
         modelDownloadTask?.cancel()
         modelDownloadTask = Task { [weak self] in
@@ -169,12 +204,52 @@ import UniformTypeIdentifiers
             if !Task.isCancelled {
                 self.downloadSucceeded = succeeded
                 if succeeded {
-                    self.status = "Downloaded \(plan.repoID) — scanning Media Studio…"
+                    self.status = "Downloaded \(displayTitle) — scanning Media Studio…"
                     self.scan()
+                    await self.waitForScan()
+                    let destPath = plan.destinationDirectory.resolvingSymlinksInPath().standardizedFileURL.path
+                    if let installed = self.models.first(where: {
+                        let mPath = $0.url.resolvingSymlinksInPath().standardizedFileURL.path
+                        return (mPath == destPath || mPath.hasPrefix(destPath + "/")) && $0.status == .ready
+                    }) {
+                        if installed.modality == .video {
+                            self.selectVideo(installed.id)
+                            UserDefaults.standard.set(installed.id, forKey: "mediaPickedVideo")
+                        } else {
+                            self.select(installed.id)
+                            UserDefaults.standard.set(installed.id, forKey: "mediaPickedImage")
+                        }
+                        self.status = "Ready to generate with \(installed.name)"
+                    } else {
+                        self.status = "Downloaded \(displayTitle) — rescanned Media Studio"
+                    }
                 } else {
                     self.status = nil
                 }
             }
+        }
+    }
+
+    /// True only when `model.url` lives directly under `~/AI-Models/media/images/` or `~/AI-Models/media/video/`.
+    func canTrashLocalModel(_ model: MediaModelDescriptor) -> Bool {
+        guard model.remoteID == nil else { return false }
+        let path = model.url.resolvingSymlinksInPath().standardizedFileURL.path
+        let allowedRoots = [standard[0], standard[1]].map { $0.resolvingSymlinksInPath().standardizedFileURL.path }
+        return allowedRoots.contains { root in path.hasPrefix(root + "/") && path != root }
+    }
+
+    func trashLocalModel(_ model: MediaModelDescriptor) {
+        guard canTrashLocalModel(model) else { return }
+        let target = model.url.resolvingSymlinksInPath().standardizedFileURL
+        do {
+            var trashedURL: NSURL?
+            try FileManager.default.trashItem(at: target, resultingItemURL: &trashedURL)
+            if selectedID == model.id { selectedID = "" }
+            if selectedVideoID == model.id { selectedVideoID = "" }
+            status = "Moved \(model.name) to Trash"
+            scan()
+        } catch {
+            self.error = "Could not move \(model.name) to Trash: \(error.localizedDescription)"
         }
     }
 
@@ -333,13 +408,21 @@ import UniformTypeIdentifiers
             } else {
                 models = result.1
             }
-            if selected == nil {
+            if selected == nil || (selected?.status != .ready && images.contains(where: { $0.status == .ready })) {
                 let last = UserDefaults.standard.string(forKey: "mediaPickedImage")
-                select(images.first { $0.id == last }?.id ?? models.first { $0.modality == .image }?.id ?? "")
+                let preferred = images.first { $0.id == last && ($0.status == .ready || $0.status == .memory) }
+                    ?? images.first { $0.status == .ready }
+                    ?? images.first { $0.id == last }
+                    ?? models.first { $0.modality == .image }
+                select(preferred?.id ?? "")
             }
-            if selectedVideo == nil {
+            if selectedVideo == nil || (selectedVideo?.status != .ready && videos.contains(where: { $0.status == .ready })) {
                 let last = UserDefaults.standard.string(forKey: "mediaPickedVideo")
-                selectVideo(videos.first { $0.id == last }?.id ?? models.first { $0.modality == .video }?.id ?? "")
+                let preferred = videos.first { $0.id == last && ($0.status == .ready || $0.status == .memory) }
+                    ?? videos.first { $0.status == .ready }
+                    ?? videos.first { $0.id == last }
+                    ?? models.first { $0.modality == .video }
+                selectVideo(preferred?.id ?? "")
             }
             if !hasCompletedInitialScan && images.isEmpty && !videos.isEmpty && settings.prompt.isEmpty && !showEngines {
                 tab = .video
@@ -593,7 +676,9 @@ import UniformTypeIdentifiers
         settings.engine = nil
         settings.sampler = .automatic
         if selected?.remoteID != nil { settings.reference = nil }
-        settings.steps = selected?.mfluxBase?.contains("turbo") == true ? 4 : 20
+        let base = selected?.mfluxBase ?? ""
+        let isFast = base.contains("turbo") || base == "schnell" || base.hasPrefix("flux2-klein")
+        settings.steps = isFast ? 4 : 20
     }
 
     func generate(_ retry: MediaJob? = nil) {

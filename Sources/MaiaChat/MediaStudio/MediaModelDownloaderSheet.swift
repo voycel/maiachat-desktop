@@ -61,15 +61,25 @@ struct MediaModelDownloaderSheet: View {
 
                     if filteredEntries.isEmpty {
                         VStack(spacing: Theme.space2) {
-                            Image(systemName: "magnifyingglass")
+                            Image(systemName: profileFilter == .uncensored && modality == .video ? "checkmark.shield" : "magnifyingglass")
                                 .font(.system(size: 20))
                                 .foregroundStyle(Theme.textMuted)
-                            Text("No curated models match this filter")
+                            Text(
+                                profileFilter == .uncensored && modality == .video
+                                    ? "No curated uncensored local video models verified yet"
+                                    : "No curated models match this filter"
+                            )
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(Theme.textSecondary)
-                            Text("Paste any Hugging Face repo ID above to download directly into ~/AI-Models/\(modality == .video ? "video" : "images")/")
+                            Text(
+                                profileFilter == .uncensored && modality == .video
+                                    ? "Only single-model packages verified to run locally on mlx-video, ComfyUI, or sd.cpp are listed here. Switch to Standard / Base, or use Google Colab GPU for other video architectures."
+                                    : "Paste a complete MFLUX pipeline Hugging Face repo ID above to download directly into ~/AI-Models/media/\(modality == .video ? "video" : "images")/"
+                            )
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(Theme.textMuted)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 460)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(Theme.space6)
@@ -140,17 +150,48 @@ struct MediaModelDownloaderSheet: View {
             }
 
             HStack(spacing: Theme.space2) {
-                TextField("Or paste any Hugging Face repo ID (e.g. mflux-community/qwen-image-2-1-turbo-mflux-q4)", text: $customRepoID)
+                TextField("Or paste a complete MFLUX / MLX Hugging Face repo ID (checked before download)", text: $customRepoID)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12, design: .monospaced))
                     .controlSize(.small)
-                    .disabled(store.isDownloadingModel)
+                    .disabled(store.isDownloadingModel || store.isCheckingDownloadRepo)
+                    .onChange(of: customRepoID) { _, _ in
+                        store.downloadPreflightMessage = nil
+                    }
 
-                Button("Download Repo") {
+                Button(store.isCheckingDownloadRepo ? "Checking…" : "Download Repo") {
                     store.startModelDownload(repoID: customRepoID, modality: modality)
                 }
                 .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
-                .disabled(store.isDownloadingModel || !ColabValidation.isValidHuggingFaceRepoID(customRepoID))
+                .disabled(store.isDownloadingModel || store.isCheckingDownloadRepo || !ColabValidation.isValidHuggingFaceRepoID(customRepoID))
+            }
+
+            if let preflightMsg = store.downloadPreflightMessage {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.working)
+                        .padding(.top, 1)
+                    Text(preflightMsg)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button {
+                        store.downloadPreflightMessage = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(8)
+                .background(Theme.working.opacity(0.11), in: RoundedRectangle(cornerRadius: Theme.chipRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.chipRadius)
+                        .strokeBorder(Theme.working.opacity(0.35), lineWidth: 0.75)
+                )
             }
         }
         .padding(.horizontal, Theme.space4)
@@ -161,9 +202,15 @@ struct MediaModelDownloaderSheet: View {
     private func entryRow(_ entry: MediaDownloadCatalogEntry) -> some View {
         let totalRAM = Int(app.engineStore.memory.totalGB.rounded())
         let fitsMac = totalRAM == 0 || totalRAM >= entry.recommendedRAMGB
-        let alreadyLocal = store.models.contains {
-            $0.name.localizedCaseInsensitiveContains(HuggingFaceCatalog.sanitizedFolderName(for: entry.repoID))
-                || $0.url.lastPathComponent.localizedCaseInsensitiveContains(HuggingFaceCatalog.sanitizedFolderName(for: entry.repoID))
+        let folderKey = entry.resolvedFolderName
+        let repoSlug = HuggingFaceCatalog.sanitizedFolderName(for: entry.repoID)
+        let alreadyLocal = store.models.contains { model in
+            guard model.modality == entry.modality && (model.status == .ready || model.status == .memory) else { return false }
+            let path = model.url.path
+            return path.localizedCaseInsensitiveContains("/\(folderKey)")
+                || model.name.localizedCaseInsensitiveContains(folderKey)
+                || path.localizedCaseInsensitiveContains("/\(repoSlug)")
+                || model.name.localizedCaseInsensitiveContains(repoSlug)
         }
         let isThisDownloading = store.isDownloadingModel && store.activeDownloadRepoID == entry.repoID
 
@@ -235,10 +282,10 @@ struct MediaModelDownloaderSheet: View {
                     }
                 } else {
                     Button("Download") {
-                        store.startModelDownload(repoID: entry.repoID, modality: entry.modality)
+                        store.startModelDownload(entry: entry)
                     }
                     .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
-                    .disabled(store.isDownloadingModel)
+                    .disabled(store.isDownloadingModel || store.isCheckingDownloadRepo)
                 }
             }
         }

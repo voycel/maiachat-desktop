@@ -106,19 +106,20 @@ struct StudioUXAndCatalogTests {
 
     // MARK: - Media Studio Curated Hugging Face Catalog (Standard + Uncensored)
 
-    @Test func mediaCatalogProvidesStandardAndUncensoredImageAndVideoDownloadPlans() throws {
+    @Test func mediaCatalogProvidesVerifiedRunnableImageAndVideoDownloadPlans() throws {
         let stdImages = MediaModelDownloadCatalog.entries(modality: .image, profile: .standard)
         let uncImages = MediaModelDownloadCatalog.entries(modality: .image, profile: .uncensored)
         let stdVideos = MediaModelDownloadCatalog.entries(modality: .video, profile: .standard)
-        let uncVideos = MediaModelDownloadCatalog.entries(modality: .video, profile: .uncensored)
 
         #expect(!stdImages.isEmpty)
         #expect(!uncImages.isEmpty)
         #expect(!stdVideos.isEmpty)
-        #expect(!uncVideos.isEmpty)
 
         for entry in MediaModelDownloadCatalog.all {
             #expect(ColabValidation.isValidHuggingFaceRepoID(entry.repoID))
+            for step in entry.downloadSteps {
+                #expect(ColabValidation.isValidHuggingFaceRepoID(step.repoID))
+            }
         }
 
         let tmpRoot = FileManager.default.temporaryDirectory.appending(path: "ai-models-test-\(UUID().uuidString)")
@@ -136,6 +137,7 @@ struct StudioUXAndCatalogTests {
             rootDirectory: tmpRoot
         )
         #expect(vidPlan.destinationDirectory.path.contains("/media/video/"))
+        #expect(vidPlan.shellCommand.contains("google/umt5-xxl"))
 
         #expect(throws: HuggingFaceCatalogError.self) {
             _ = try MediaModelDownloadCatalog.makeDownloadPlan(repoID: "bad;rm -rf /", modality: .image, rootDirectory: tmpRoot)

@@ -145,7 +145,9 @@ public struct MediaRequest: Codable, Sendable {
         if engine == .mflux {
             args += ["--model", model.url.path, "--base-model", model.mfluxBase ?? "",
                      "--prompt=" + settings.prompt, "--output", output.path, "--no-exif"]
-            if model.mfluxBase != "z-image-turbo" { args += ["--guidance", String(settings.guidance)] }
+            if model.mfluxBase != "z-image-turbo" && model.mfluxBase != "ernie-image-turbo" {
+                args += ["--guidance", String(settings.guidance)]
+            }
             if settings.sampler == .linear { args += ["--scheduler", "linear"] }
             if let reference = settings.reference { args += ["--image-path", reference.path, "--image-strength", "0.5"] }
             if !settings.negative.isEmpty { args.append("--negative-prompt=" + settings.negative) }
@@ -168,7 +170,7 @@ extension MediaModelDescriptor {
     public var fixedGuidance: Double? {
         switch mfluxBase {
         case "z-image-turbo": 0
-        case "qwen-image-2.1-turbo": 1
+        case "qwen-image-2.1-turbo", "ernie-image-turbo": 1
         default: nil
         }
     }

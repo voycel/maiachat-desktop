@@ -1,3 +1,4 @@
+import AppKit
 import MaiaCore
 import SwiftUI
 
@@ -75,8 +76,24 @@ struct ModelSelector: View {
     @Environment(\.colorScheme) private var scheme
     @Bindable var store: MediaStudioStore
     let video: Bool
+    @ViewState private var showUnavailable = false
+    @ViewState private var pendingTrash: MediaModelDescriptor?
+
     private var clean: Bool { app.broadcastCleanMode }
     private var choices: [MediaModelDescriptor] { video ? store.videos : store.images }
+    private var runnableChoices: [MediaModelDescriptor] {
+        choices.filter { $0.status == .ready || $0.status == .memory }
+    }
+    private var unavailableChoices: [MediaModelDescriptor] {
+        choices.filter { $0.status == .missing || $0.status == .unsupported }
+    }
+    private var pickerChoices: [MediaModelDescriptor] {
+        if runnableChoices.isEmpty { return choices }
+        if let selected, !runnableChoices.contains(where: { $0.id == selected.id }) {
+            return runnableChoices + [selected]
+        }
+        return runnableChoices
+    }
     private var selected: MediaModelDescriptor? { video ? store.selectedVideo : store.selected }
     private var selection: Binding<String> {
         Binding(get: { selected?.id ?? "" }, set: { video ? store.selectVideo($0) : store.select($0) })
@@ -91,11 +108,11 @@ struct ModelSelector: View {
             if !choices.isEmpty {
                 Picker("Model", selection: selection) {
                     if selected == nil { Text("Choose a model").tag("") }
-                    ForEach(Array(choices.enumerated()), id: \.element.id) { index, item in
+                    ForEach(Array(pickerChoices.enumerated()), id: \.element.id) { index, item in
                         let label = item.displayName(privateMode: clean)
                         Text("\(clean ? "\(index + 1). " : "")\(label) · \(item.status.rawValue)").tag(item.id)
                     }
-                }.labelsHidden().lineLimit(1).id("\(scheme)-\(clean)")
+                }.labelsHidden().lineLimit(1).id("\(scheme)-\(clean)-\(pickerChoices.count)")
                 if let model = selected {
                     if model.remoteID != nil {
                         Label(model.detail, systemImage: "network").foregroundStyle(Theme.working)
@@ -109,6 +126,21 @@ struct ModelSelector: View {
                         }
                         if model.status != .ready {
                             Text(model.detail).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                            if !clean && store.canTrashLocalModel(model) {
+                                HStack(spacing: 8) {
+                                    Button("Reveal in Finder") {
+                                        NSWorkspace.shared.activateFileViewerSelecting([model.url])
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    Button("Move to Trash…", role: .destructive) {
+                                        pendingTrash = model
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
                         } else if model.format == "gguf" {
                             Text("Experimental GGUF support. Check a short draft first.").foregroundStyle(Theme.textSecondary)
                         }
@@ -118,6 +150,57 @@ struct ModelSelector: View {
                                 .foregroundStyle(Theme.working).fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                }
+
+                if !runnableChoices.isEmpty && !unavailableChoices.isEmpty {
+                    DisclosureGroup(
+                        "Unavailable on disk (\(unavailableChoices.count))",
+                        isExpanded: $showUnavailable
+                    ) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(unavailableChoices) { item in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(item.displayName(privateMode: clean))
+                                            .font(app.studioStore.uiFont(12, weight: .medium))
+                                            .foregroundStyle(Theme.textPrimary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 4)
+                                        Text(item.status.rawValue)
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(Theme.working)
+                                    }
+                                    Text(item.detail)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if !clean {
+                                        HStack(spacing: 8) {
+                                            Button("Reveal") {
+                                                NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+
+                                            if store.canTrashLocalModel(item) {
+                                                Button("Move to Trash…", role: .destructive) {
+                                                    pendingTrash = item
+                                                }
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.mini)
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(8)
+                                .background(Theme.raisedBackground, in: RoundedRectangle(cornerRadius: Theme.chipRadius))
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                    .font(app.studioStore.uiFont(12))
+                    .foregroundStyle(Theme.textSecondary)
                 }
             } else {
                 let otherChoices = video ? store.images : store.videos
@@ -149,6 +232,18 @@ struct ModelSelector: View {
                     Button("Manage engines and folders") { store.showEngines = true }
                 }
             }
+        }
+        .confirmationDialog(
+            "Move \(pendingTrash?.name ?? "model") to Trash?",
+            isPresented: Binding(get: { pendingTrash != nil }, set: { if !$0 { pendingTrash = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingTrash
+        ) { item in
+            Button("Move to Trash", role: .destructive) {
+                store.trashLocalModel(item)
+            }
+        } message: { item in
+            Text("Moves \(item.url.lastPathComponent) out of ~/AI-Models/media/ into macOS Trash so you can reclaim disk space.")
         }
     }
 

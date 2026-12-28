@@ -7,7 +7,7 @@ public enum MediaEngine: String, CaseIterable, Codable, Sendable {
 }
 
 public enum MediaFamily: String, Codable, Sendable, CaseIterable {
-    case zImage = "Z-Image", qwen = "Qwen-Image", flux = "FLUX", sdxl = "SDXL", sd3 = "SD3"
+    case zImage = "Z-Image", qwen = "Qwen-Image", flux = "FLUX", ernie = "ERNIE-Image", sdxl = "SDXL", sd3 = "SD3"
     case stable = "Stable Diffusion", wan = "Wan", ltx = "LTX", hunyuan = "HunyuanVideo"
     case h3 = "MiniMax H3", unknown = "Unknown"
 
@@ -18,6 +18,7 @@ public enum MediaFamily: String, Codable, Sendable, CaseIterable {
         let key = lower.filter { $0.isLetter || $0.isNumber }
         if key.contains("qwenimage") { return .qwen }
         if key.contains("zimage") { return .zImage }
+        if key.contains("ernieimage") { return .ernie }
         if key.contains("hunyuanvideo") { return .hunyuan }
         if key.contains("minimaxh3") { return .h3 }
         if lower.range(of: #"\bwan(?:[.\d_-]|video|pipeline|transformer|\b)"#, options: .regularExpression) != nil { return .wan }
@@ -65,6 +66,9 @@ public struct MediaModelDescriptor: Identifiable, Sendable, Hashable, Codable {
         if base.hasPrefix("qwen-image-2.1") { return "mflux-generate-qwen-2.1" }
         if base == "qwen-image" { return "mflux-generate-qwen" }
         if base.hasPrefix("z-image") { return "mflux-generate-" + base }
+        if base.hasPrefix("flux2") { return "mflux-generate-flux2" }
+        if base == "ernie-image-turbo" { return "mflux-generate-ernie-image-turbo" }
+        if base == "ernie-image" { return "mflux-generate-ernie-image" }
         return "mflux-generate"
     }
 }
@@ -108,8 +112,11 @@ public struct MediaModelScanner: Sendable {
         func add(_ model: MediaModelDescriptor?) {
             if let model { models[model.id] = model }
         }
-        func visit(_ dir: URL, hint: MediaModelDescriptor.Modality?, depth: Int) {
+        func visit(_ dir: URL, hint: MediaModelDescriptor.Modality?, depth: Int, into bucket: inout [String: MediaModelDescriptor]) {
             guard depth < 12, !Task.isCancelled, seen.insert(dir.path).inserted else { return }
+            func addLocal(_ model: MediaModelDescriptor?) {
+                if let model { bucket[model.id] = model }
+            }
             let items = files(dir)
             let names = Set(items.map(\.lastPathComponent))
             if names.contains("snapshots") {
@@ -122,28 +129,28 @@ public struct MediaModelScanner: Sendable {
                 for snapshot in snapshots {
                     let grouped = VideoWeights.inspect(snapshot, commands: commands, available: available)
                     if !grouped.isEmpty {
-                        if grouped.contains(where: { $0.status == .ready }) { grouped.forEach { add($0) }; return }
+                        if grouped.contains(where: { $0.status == .ready }) { grouped.forEach { addLocal($0) }; return }
                         if fallback == nil { fallback = grouped.first }
                         continue
                     }
                     if let model = inspect(snapshot, name: name, hint: hint) {
-                        if model.status == .ready || model.status == .memory { add(model); return }
+                        if model.status == .ready || model.status == .memory { addLocal(model); return }
                         if fallback == nil { fallback = model }
                     }
                 }
-                add(fallback)
+                addLocal(fallback)
                 return
             }
             if names.contains("diffusion_models") || names.contains("checkpoints") || names.contains("t5_encoder.safetensors")
                 || items.contains(where: { MediaFamily.identify($0.lastPathComponent).video }) {
                 let grouped = VideoWeights.inspect(dir, commands: commands, available: available)
                 if !grouped.isEmpty {
-                    grouped.forEach { add($0) }
+                    grouped.forEach { addLocal($0) }
                     // Flat / ComfyUI weights can coexist with model directories in the same root.
                     for child in items where !VideoWeights.componentFolders.contains(child.lastPathComponent) {
                         if let info = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
                            info.isDirectory == true, info.isSymbolicLink != true {
-                            visit(child, hint: hint, depth: depth + 1)
+                            visit(child, hint: hint, depth: depth + 1, into: &bucket)
                         }
                     }
                     return
@@ -151,16 +158,30 @@ public struct MediaModelScanner: Sendable {
             }
             if !names.isDisjoint(with: ["model_index.json", "transformer", "unet", "text_encoder", "vae"])
                 || (names.contains("config.json") && items.contains { extensions.contains($0.pathExtension) }) {
-                add(inspect(dir, name: dir.lastPathComponent, hint: hint))
+                addLocal(inspect(dir, name: dir.lastPathComponent, hint: hint))
                 return
             }
             for file in items {
                 if extensions.contains(file.pathExtension.lowercased()) {
-                    add(inspect(file, name: file.deletingPathExtension().lastPathComponent, hint: hint))
+                    addLocal(inspect(file, name: file.deletingPathExtension().lastPathComponent, hint: hint))
                 } else if let info = try? file.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
                           info.isDirectory == true, info.isSymbolicLink != true,
                           !["blobs", "refs", "node_modules", "Library", "Applications", "System"].contains(file.lastPathComponent) {
-                    visit(file, hint: hint, depth: depth + 1)
+                    if depth == 0 && file.lastPathComponent.lowercased() != "checkpoints" {
+                        // Isolate each top-level child directory so a multi-file weight pack with no runnable
+                        // pipeline (e.g., 25+ loose GGUF/SafeTensors quant variants) collapses cleanly into 1
+                        // folder-level diagnostic entry instead of flooding the model selector.
+                        var subModels: [String: MediaModelDescriptor] = [:]
+                        visit(file, hint: hint, depth: depth + 1, into: &subModels)
+                        let subList = Array(subModels.values)
+                        if subList.count >= 2 && !subList.contains(where: { $0.status == .ready || $0.status == .memory }) {
+                            addLocal(collapsedPackDescriptor(for: file, items: subList, hint: hint))
+                        } else {
+                            for (k, v) in subModels { bucket[k] = v }
+                        }
+                    } else {
+                        visit(file, hint: hint, depth: depth + 1, into: &bucket)
+                    }
                 }
             }
         }
@@ -170,7 +191,7 @@ public struct MediaModelScanner: Sendable {
             case "video": .video
             default: nil
             }
-            visit(root.resolvingSymlinksInPath().standardizedFileURL, hint: hint, depth: 0)
+            visit(root.resolvingSymlinksInPath().standardizedFileURL, hint: hint, depth: 0, into: &models)
         }
         return models.values.sorted {
             ($0.status != .ready ? 1 : 0, $0.estimatedBytes, $0.name, $0.id)
@@ -214,17 +235,56 @@ public struct MediaModelScanner: Sendable {
                       detail: unavailable ? "Reconnect this drive and rescan." : "No supported model layout found here.", mfluxBase: nil)]
     }
 
+    private func collapsedPackDescriptor(
+        for folder: URL,
+        items: [MediaModelDescriptor],
+        hint: MediaModelDescriptor.Modality?
+    ) -> MediaModelDescriptor {
+        let family = MediaFamily.identify(folder.lastPathComponent) != .unknown
+            ? MediaFamily.identify(folder.lastPathComponent)
+            : (items.first(where: { $0.family != .unknown })?.family ?? .unknown)
+        let modality = hint ?? (family.video ? .video : (items.first?.modality ?? .image))
+        let formats = Set(items.flatMap { $0.format.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } })
+            .filter { !$0.isEmpty && $0 != "Unknown" }
+            .sorted()
+            .joined(separator: ", ")
+        let detail = "Multi-file weight pack (\(items.count) standalone files) without a runnable local pipeline (missing VAE, text encoder, or supported runner). Download a complete single-model package instead."
+        return MediaModelDescriptor(
+            url: folder,
+            name: folder.lastPathComponent,
+            modality: modality,
+            family: family,
+            format: formats.isEmpty ? "Multi-file pack" : formats,
+            requiredComponents: [],
+            estimatedBytes: items.map(\.estimatedBytes).max() ?? 0,
+            compatibleEngines: [],
+            status: .unsupported,
+            detail: detail,
+            mfluxBase: nil
+        )
+    }
+
     private func inspect(_ url: URL, name: String, hint: MediaModelDescriptor.Modality?) -> MediaModelDescriptor? {
         let single = extensions.contains(url.pathExtension.lowercased())
         let index = single ? [:] : json(url.appending(path: "model_index.json"))
         let config = single ? [:] : json(url.appending(path: "config.json"))
-        let metadata = [index["_class_name"], config["_class_name"], config["model_type"], config["architectures"]]
-            .compactMap { $0.map { String(describing: $0) } }.joined(separator: " ")
+        let mfluxModel = single ? [:] : json(url.appending(path: "mflux_model.json"))
+        let mfluxConfig = single ? [:] : json(url.appending(path: "mflux_model_config.json"))
+        let transformerConfig = single ? [:] : json(url.appending(path: "transformer/config.json"))
+        let metadata = [
+            index["_class_name"], config["_class_name"], config["model_type"], config["architectures"],
+            mfluxModel["base_model"], mfluxModel["model_name"],
+            mfluxConfig["base_model"], mfluxConfig["model_name"],
+            transformerConfig["_class_name"], transformerConfig["model_type"]
+        ].compactMap { $0.map { String(describing: $0) } }.joined(separator: " ")
         var family = MediaFamily.identify(metadata)
         if family == .unknown { family = MediaFamily.identify(name) }
         guard family != .unknown || hint != nil || !index.isEmpty || metadata.contains("Pipeline") else { return nil }
         let video = family.video || (family == .unknown && (hint == .video || metadata.lowercased().contains("video")))
         let items = single ? [url] : files(url)
+        let lower = name.lowercased()
+        let metaLower = metadata.lowercased()
+        let isFlux2 = lower.contains("flux2") || lower.contains("flux.2") || metaLower.contains("flux2") || metaLower.contains("flux.2")
         var missing = [String](), components = [String](), weights = [URL]()
         func bytes(_ file: URL) -> UInt64 {
             guard let values = try? file.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
@@ -247,12 +307,13 @@ public struct MediaModelScanner: Sendable {
         if pipeline {
             let network = index["unet"] != nil || items.contains { $0.lastPathComponent == "unet" } ? "unet" : "transformer"
             var parts = [network, "vae", "text_encoder"]
-            if [.flux, .sdxl, .sd3].contains(family) { parts.append("text_encoder_2") }
+            if [.sdxl, .sd3].contains(family) || (family == .flux && !isFlux2) { parts.append("text_encoder_2") }
             for part in ["text_encoder_2", "text_encoder_3", "image_encoder"] where index[part] is [String] && !parts.contains(part) {
                 parts.append(part)
             }
             for part in parts { check(part, in: files(url.appending(path: part))) }
-            var tokens = index["processor"] != nil ? ["processor"] : ["tokenizer"]
+            let hasProcessorDir = items.contains { $0.lastPathComponent == "processor" }
+            var tokens = (index["processor"] != nil || hasProcessorDir) ? ["processor"] : ["tokenizer"]
             if parts.contains("text_encoder_2") { tokens.append("tokenizer_2") }
             for part in tokens {
                 components.append(part)
@@ -262,20 +323,23 @@ public struct MediaModelScanner: Sendable {
             }
         } else {
             check("weights", in: items)
-            if [.qwen, .flux, .zImage].contains(family) || video {
+            if [.qwen, .flux, .zImage, .ernie].contains(family) || video {
                 components += ["text encoder", "VAE"]
                 missing += ["text encoder", "VAE"]
             }
         }
-        let lower = name.lowercased()
-        let turbo = lower.contains("turbo")
+        let turbo = lower.contains("turbo") || metaLower.contains("turbo")
         let base: String? = switch family {
         case .zImage: turbo ? "z-image-turbo" : "z-image"
         case .qwen where lower.contains("edit"): nil
-        case .qwen where lower.contains("2.1") || metadata.contains("QwenImage21"): turbo ? "qwen-image-2.1-turbo" : "qwen-image-2.1"
+        case .qwen where lower.contains("2.1") || lower.contains("2-1") || metadata.contains("QwenImage21") || metaLower.contains("qwen-image-2.1"):
+            turbo ? "qwen-image-2.1-turbo" : "qwen-image-2.1"
         case .qwen: "qwen-image"
+        case .flux where isFlux2:
+            (lower.contains("9b") || metaLower.contains("9b")) ? "flux2-klein-9b" : "flux2-klein-4b"
         case .flux where lower.contains("schnell"): "schnell"
         case .flux where lower.contains("dev") && !lower.contains("flux2") && !lower.contains("flux3"): "dev"
+        case .ernie: turbo ? "ernie-image-turbo" : "ernie-image"
         default: nil
         }
         let total = weights.reduce(UInt64(0)) { $0 + bytes($1) }

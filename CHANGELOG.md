@@ -4,6 +4,19 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.7] - 2026-12-28 (Build 23)
+
+### Fixed
+- **Verified runnable Media Studio model catalog & targeted file bundles (`MediaModelCatalog`):**
+  - Replaced incompatible multi-quantization packs (such as the 59-file / 187 GB `chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized`, 304 GB `unsloth/LTX-2-GGUF`, 175 GB `DoorZekor` GGUF pack, and HTTP 401 dead repos) with live-verified, locally runnable single-model **MFLUX** image pipelines (including `VisualInference/ChatR-Omni-Image-2.1-Uncensored-MLX-8bit`, `EvolMonkey/Sakura-Qwen-Image-2.1-Turbo-Uncensored-mflux-4bit`, `vanch007/Qwen-Image-2.1-Heretic-mlx-4bit`/`8bit`, Z-Image Turbo Q4, FLUX.2 Klein 4B Q4/Q8, ERNIE-Image Turbo Q4, FLUX.1 Schnell 4-bit, and Qwen-Image 2.1 Turbo Q4/8-bit) and targeted multi-file video bundles (`Anes1032/Wan2.2-TI2V-5B-mlx-q8` + offline UMT5 tokenizer, LTX-Video 2B 0.9.8, Wan 2.2 TI2V 5B FP16 & GGUF Q4_K_M, and MiniMax H3 Turbo) that download only required weights.
+  - Added Hugging Face Hub API preflight compatibility checks (`inspectRemoteRepo` / `evaluateRemoteRepoFiles`) before downloading custom-pasted repo IDs so multi-quant packs or missing-pipeline repos are caught upfront.
+- **Expanded MFLUX 0.25 detection & collapsed multi-file weight packs (`MediaModelScanner`, `MediaEngines`, `MediaGeneration`):**
+  - Added `flux2-klein-4b`/`9b` (`mflux-generate-flux2`), `ernie-image-turbo`/`ernie-image` (`mflux-generate-ernie-image-turbo`), `processor/` detection without `model_index.json`, and `mflux_model.json` / `mflux_model_config.json` / `transformer/config.json` parsing.
+  - Collapsed top-level multi-file folders containing only non-ready standalone weights into a single folder-level entry instead of spamming the dropdown with 20+ individual broken files.
+- **Clean Media Studio model selector & safe Trash cleanup (`MediaModelControls`, `MediaModelDownloaderSheet`, `MediaStudioStore`, `MediaStudioView`):**
+  - Filtered the primary `Image model` / `Video model` dropdown to runnable models when at least one runnable model exists, moving unavailable folders into a collapsible **Unavailable on disk** disclosure with **Reveal** and a confirmation-gated **Move to Trash…** action (strictly scoped to `~/AI-Models/media/{images,video}/`).
+  - Auto-selects newly downloaded ready models immediately after scan completion.
+
 ## [2.3.6] - 2026-12-28 (Build 22)
 
 ### Added
