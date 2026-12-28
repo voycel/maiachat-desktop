@@ -4,6 +4,23 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.9] - 2026-12-28 (Build 25)
+
+### Added
+- **Full MFLUX 0.25 Flagship Architecture Support (`MediaEngines`, `MediaModelScanner`, `MediaGeneration`):**
+  - Expanded MFLUX 0.25 engine discovery, component validation, CLI routing, and per-model step/guidance/reference-image handling for **FLUX 3 Image Klein**, **FLUX.2 Klein 9B / 4B**, **Krea-2 Turbo / Raw**, **Ideogram 4**, **FLUX.1 Krea-dev**, **MOSS-Image SFT / Base**, **FIBO / FIBO 2**, **Anima**, **Iris**, **Ming**, **Boogu**, and **Lens** (including FLUX 3's embedded `text_encoder/tokenizer.json`, Krea-2's root transformer shards, Ideogram 4's `unconditional_transformer`, and omitting `--guidance` on distilled models so MFLUX never exits with a parser error).
+- **Expanded Curated Catalog & Live Top 50 Hugging Face Discovery (`MediaModelCatalog`, `MediaModelDownloaderSheet`):**
+  - Expanded the **Verified Curated** catalog to 20 verified local MFLUX image models (putting FLUX 3 Image Klein Q8, FLUX.2 Klein 9B BF16/Q8, Krea-2 Turbo Q8, Ideogram 4 8-bit, Full Qwen-Image 2.1 8-bit, FLUX.1 Krea-dev Q8, Z-Image Turbo BF16/Q8, and MOSS-Image SFT 8-bit at the top) plus 5 targeted video bundles.
+  - Added a **Popular on HF (Top 50)** live browser for both **Images** and **Video**, sortable by **Most Downloads** or **Most Likes**, with live search, rank numbers (`#1`–`#50`), download/like metrics, `Verified` / `On Disk` / `HF Gated` badges, Move to Trash actions, and automatic preflight compatibility checks before downloading.
+- **Delete & Clear Queue Controls (`MediaGeneration`, `MediaStudioView`):**
+  - Added `removeJob(_:)`, `clearFinishedJobs()`, and `clearAllJobs()` on `MediaJobQueue` (always preserving saved images and videos in the Library).
+  - Added per-job **Delete** (`trash`) buttons on completed, failed, and cancelled queue entries, **Clear Finished** and **Clear All** controls in the Queue header, and an active job count badge on the Queue tab.
+
+### Improved
+- **Inline Image Generation Progress in the Images Tab (`MediaStudioStore`, `MediaStudioView`):**
+  - Clicking **Generate** now stays in the **Images** tab instead of switching to **Queue**.
+  - Displays live progress (`%`, stage/ETA, elapsed seconds, and **Cancel**) both right above the **Generate** button and on the right-hand **Canvas**, automatically displaying the newly generated image in place on completion with quick **Copy image**, **Reveal in Finder**, and **View in Library** actions.
+
 ## [2.3.8] - 2026-12-28 (Build 24)
 
 ### Added

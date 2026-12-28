@@ -1,5 +1,9 @@
+import CoreGraphics
 import Foundation
+import ImageIO
+import os
 import Testing
+import UniformTypeIdentifiers
 @testable import MaiaCore
 
 /// Regression suite reproducing the Media Studio download & multi-file dropdown bugs:
@@ -12,13 +16,24 @@ import Testing
 struct MediaDownloadAndScanRegressionTests {
     private static let allMFLUXCommands: Set<String> = [
         "mflux-generate",
+        "mflux-generate-flux2",
+        "mflux-generate-flux3",
+        "mflux-generate-krea2",
+        "mflux-generate-ideogram4",
         "mflux-generate-qwen",
         "mflux-generate-qwen-2.1",
         "mflux-generate-z-image",
         "mflux-generate-z-image-turbo",
-        "mflux-generate-flux2",
         "mflux-generate-ernie-image",
         "mflux-generate-ernie-image-turbo",
+        "mflux-generate-moss-image",
+        "mflux-generate-fibo",
+        "mflux-generate-fibo2",
+        "mflux-generate-anima",
+        "mflux-generate-iris",
+        "mflux-generate-ming",
+        "mflux-generate-boogu",
+        "mflux-generate-lens",
         "sd-cli",
         "comfy-managed",
         "mlx_video.wan_2.generate",
@@ -338,5 +353,290 @@ struct MediaDownloadAndScanRegressionTests {
         #expect(MediaModelScanner.trashTargetURL(for: makeDesc("/private/tmp/maia-trash-home/AI-Models/media/video/.engines/ComfyUI"), home: fakeHome, environment: [:]) == nil)
         #expect(MediaModelScanner.trashTargetURL(for: makeDesc("/Volumes/M2HDD/LLM Models/foo"), home: fakeHome, environment: [:]) == nil)
         #expect(MediaModelScanner.trashTargetURL(for: makeDesc("/private/tmp/maia-trash-home/AI-Models/media/images/x", remoteID: "remote"), home: fakeHome, environment: [:]) == nil)
+    }
+
+    @Test func flagshipMFLUX025ArchitecturesScanReadyWithExactCommandsAndFlags() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "media-mflux025-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. FLUX 3 Image Klein (tokenizer embedded inside text_encoder/, no separate tokenizer/ or text_encoder_2/)
+        let flux3 = "images/flux-3-image-klein-mflux-q8"
+        try put(root, "\(flux3)/transformer/0.safetensors")
+        try put(root, "\(flux3)/text_encoder/0.safetensors")
+        try put(root, "\(flux3)/text_encoder/tokenizer.json", "{}")
+        try put(root, "\(flux3)/vae/0.safetensors")
+
+        // 2. Krea-2 Turbo (transformer shards live at root alongside text_encoder/tokenizer/vae)
+        let krea2 = "images/krea-2-turbo-mflux-q8"
+        try put(root, "\(krea2)/0.safetensors")
+        try put(root, "\(krea2)/model.safetensors.index.json", #"{"weight_map":{"blocks.0.weight":"0.safetensors"}}"#)
+        try put(root, "\(krea2)/text_encoder/0.safetensors")
+        try put(root, "\(krea2)/tokenizer/tokenizer.json", "{}")
+        try put(root, "\(krea2)/vae/0.safetensors")
+
+        // 3. Ideogram 4 (includes unconditional_transformer/)
+        let ideogram = "images/ideogram-4-mflux-8bit"
+        try put(root, "\(ideogram)/transformer/0.safetensors")
+        try put(root, "\(ideogram)/unconditional_transformer/0.safetensors", String(repeating: "x", count: 4096))
+        try put(root, "\(ideogram)/text_encoder/0.safetensors")
+        try put(root, "\(ideogram)/tokenizer/tokenizer.json", "{}")
+        try put(root, "\(ideogram)/vae/0.safetensors")
+
+        // 4. FLUX.2 Klein 9B (must omit --guidance flag so MFLUX distilled parser does not error)
+        let flux2_9b = "images/flux2-klein-9b-mflux-q8"
+        try put(root, "\(flux2_9b)/transformer/0.safetensors")
+        try put(root, "\(flux2_9b)/text_encoder/0.safetensors")
+        try put(root, "\(flux2_9b)/tokenizer/tokenizer.json", "{}")
+        try put(root, "\(flux2_9b)/vae/0.safetensors")
+
+        // 5. FLUX.1 Krea-dev (dual text_encoder + tokenizer)
+        let kreaDev = "images/flux-1-krea-dev-mflux-q8"
+        try put(root, "\(kreaDev)/transformer/0.safetensors")
+        try put(root, "\(kreaDev)/text_encoder/0.safetensors")
+        try put(root, "\(kreaDev)/text_encoder_2/0.safetensors")
+        try put(root, "\(kreaDev)/tokenizer/tokenizer.json", "{}")
+        try put(root, "\(kreaDev)/tokenizer_2/tokenizer.json", "{}")
+        try put(root, "\(kreaDev)/vae/0.safetensors")
+
+        // 6. MOSS-Image SFT & Anima Aesthetic
+        let moss = "images/MOSS-Image-SFT-MLX-8bit"
+        try put(root, "\(moss)/model_index.json", #"{"_class_name":"MOSSImagePipeline"}"#)
+        try put(root, "\(moss)/transformer/0.safetensors")
+        try put(root, "\(moss)/text_encoder/0.safetensors")
+        try put(root, "\(moss)/tokenizer/tokenizer.json", "{}")
+        try put(root, "\(moss)/vae/0.safetensors")
+
+        let anima = "images/anima-aesthetic-mflux-q8"
+        try put(root, "\(anima)/mflux_model.json", #"{"model_name":"anima-aesthetic"}"#)
+        try put(root, "\(anima)/transformer/0.safetensors")
+        try put(root, "\(anima)/text_encoder/0.safetensors")
+        try put(root, "\(anima)/tokenizer/tokenizer.json", "{}")
+        try put(root, "\(anima)/vae/0.safetensors")
+
+        // 7. Non-txt2img edit utility must NOT scan as Ready for text-to-image
+        let qwenEdit = "images/qwen-image-edit-2511-mflux-q8"
+        try put(root, "\(qwenEdit)/transformer/0.safetensors")
+        try put(root, "\(qwenEdit)/text_encoder/0.safetensors")
+        try put(root, "\(qwenEdit)/tokenizer/tokenizer.json", "{}")
+        try put(root, "\(qwenEdit)/vae/0.safetensors")
+
+        let scanner = MediaModelScanner(
+            roots: [root.appending(path: "images")],
+            commands: Self.allMFLUXCommands,
+            available: .max
+        )
+        let models = scanner.scan()
+        let byName = Dictionary(uniqueKeysWithValues: models.map { ($0.name, $0) })
+
+        let mFlux3 = try #require(byName["flux-3-image-klein-mflux-q8"])
+        #expect(mFlux3.status == .ready)
+        #expect(mFlux3.mfluxBase == "flux3-image-klein")
+        #expect(mFlux3.commandName == "mflux-generate-flux3")
+        #expect(mFlux3.omitsMFLUXGuidanceFlag)
+        #expect(!mFlux3.supportsReferenceImage)
+        #expect(mFlux3.recommendedSteps == 16)
+
+        let mKrea2 = try #require(byName["krea-2-turbo-mflux-q8"])
+        #expect(mKrea2.status == .ready)
+        #expect(mKrea2.mfluxBase == "krea-2")
+        #expect(mKrea2.commandName == "mflux-generate-krea2")
+        #expect(mKrea2.supportsReferenceImage)
+        #expect(mKrea2.recommendedSteps == 8)
+        #expect(mKrea2.recommendedGuidance == 1.0)
+
+        let mIdeogram = try #require(byName["ideogram-4-mflux-8bit"])
+        #expect(mIdeogram.status == .ready)
+        #expect(mIdeogram.mfluxBase == "ideogram-4-fp8")
+        #expect(mIdeogram.commandName == "mflux-generate-ideogram4")
+        #expect(mIdeogram.requiredComponents.contains("unconditional_transformer"))
+        #expect(mIdeogram.omitsMFLUXGuidanceFlag)
+        #expect(!mIdeogram.supportsReferenceImage)
+
+        let mFlux2 = try #require(byName["flux2-klein-9b-mflux-q8"])
+        #expect(mFlux2.status == .ready)
+        #expect(mFlux2.mfluxBase == "flux2-klein-9b")
+        #expect(mFlux2.commandName == "mflux-generate-flux2")
+        #expect(mFlux2.fixedGuidance == 1)
+        #expect(mFlux2.omitsMFLUXGuidanceFlag)
+
+        var settings = MediaSettings()
+        settings.prompt = "A lighthouse at dawn"
+        settings.reference = root.appending(path: "ref.png")
+        let flux3Req = try MediaRequest(model: mFlux3, settings: settings, commands: ["mflux-generate-flux3": URL(filePath: "/usr/bin/false")])
+        let flux3Args = flux3Req.command(output: root.appending(path: "out.png")).arguments
+        #expect(!flux3Args.contains("--guidance"))
+        #expect(!flux3Args.contains("--image-path"))
+
+        let flux2Req = try MediaRequest(model: mFlux2, settings: settings, commands: ["mflux-generate-flux2": URL(filePath: "/usr/bin/false")])
+        let flux2Args = flux2Req.command(output: root.appending(path: "out2.png")).arguments
+        #expect(!flux2Args.contains("--guidance"))
+        #expect(flux2Args.contains("--image-path"))
+
+        let mKreaDev = try #require(byName["flux-1-krea-dev-mflux-q8"])
+        #expect(mKreaDev.status == .ready)
+        #expect(mKreaDev.mfluxBase == "krea-dev")
+        #expect(mKreaDev.commandName == "mflux-generate")
+
+        let mMoss = try #require(byName["MOSS-Image-SFT-MLX-8bit"])
+        #expect(mMoss.status == .ready)
+        #expect(mMoss.mfluxBase == "moss-image-sft")
+        #expect(mMoss.commandName == "mflux-generate-moss-image")
+
+        let mAnima = try #require(byName["anima-aesthetic-mflux-q8"])
+        #expect(mAnima.status == .ready)
+        #expect(mAnima.mfluxBase == "anima-aesthetic")
+        #expect(mAnima.commandName == "mflux-generate-anima")
+
+        let mEdit = try #require(byName["qwen-image-edit-2511-mflux-q8"])
+        #expect(mEdit.status == .unsupported)
+
+        // Ensure chat LLM names aren't accidentally misclassified as image families
+        for chatID in ["Anima-7B-Chat", "Iris-LLM-8B", "MOSS-Chat-7B", "Ming-LLM-16B", "Fibonacci-8B"] {
+            #expect(LocalModelEntry.isChatCapableModelID(chatID), "Chat model \(chatID) should remain chat-capable")
+        }
+        for imgID in ["FLUX-3-Image-Klein", "Krea-2-Turbo", "Ideogram-4-fp8", "MOSS-Image-SFT"] {
+            #expect(!LocalModelEntry.isChatCapableModelID(imgID), "Image model \(imgID) should be filtered from chat")
+        }
+    }
+
+    @Test func hubTop50FilteringRanksByDownloadsOrLikesAndExcludesUtilities() {
+        let items: [MediaHubModelItem] = [
+            .init(repoID: "mflux-community/flux-3-image-klein-mflux-q8", downloads: 38_585, likes: 5, gated: false, modality: .image, tags: ["mflux"], engineHint: "MFLUX"),
+            .init(repoID: "mflux-community/FLUX-3-IMAGE-KLEIN-MFLUX-Q8", downloads: 100, likes: 1, gated: false, modality: .image, tags: ["mflux"], engineHint: "MFLUX"),
+            .init(repoID: "mflux-community/qwen-image-edit-2511-mflux-q8", downloads: 99_000, likes: 50, gated: false, modality: .image, tags: ["mflux"], engineHint: "MFLUX"),
+            .init(repoID: "vanch007/Qwen-Image-2.1-Heretic-mlx-8bit", downloads: 50_000, likes: 40, gated: false, modality: .image, tags: ["mlx"], engineHint: "MLX"),
+            .init(repoID: "filipstrand/FLUX.1-Krea-dev-mflux-4bit", downloads: 1_958, likes: 25, gated: false, modality: .image, tags: ["mflux"], engineHint: "MFLUX"),
+            .init(repoID: "mflux-community/krea-2-turbo-mflux-q8", downloads: 23_348, likes: 12, gated: false, modality: .image, tags: ["mflux"], engineHint: "MFLUX"),
+        ]
+
+        let byDownloads = MediaModelDownloadCatalog.filterAndRankHubModels(items, modality: .image, sort: .downloads, limit: 50)
+        #expect(byDownloads.map(\.repoID) == [
+            "mflux-community/flux-3-image-klein-mflux-q8",
+            "mflux-community/krea-2-turbo-mflux-q8",
+            "filipstrand/FLUX.1-Krea-dev-mflux-4bit",
+        ])
+
+        let byLikes = MediaModelDownloadCatalog.filterAndRankHubModels(items, modality: .image, sort: .likes, limit: 2)
+        #expect(byLikes.map(\.repoID) == [
+            "filipstrand/FLUX.1-Krea-dev-mflux-4bit",
+            "mflux-community/krea-2-turbo-mflux-q8",
+        ])
+
+        // Preflight accepts FLUX 3 (embedded tokenizer in text_encoder/) and Krea-2 (root transformer shards), rejects edits & Heretic fork
+        let flux3Check = MediaModelDownloadCatalog.evaluateRemoteRepoFiles(
+            repoID: "custom-org/flux-3-custom-q8",
+            modality: .image,
+            filenames: ["transformer/0.safetensors", "text_encoder/0.safetensors", "text_encoder/tokenizer.json", "vae/0.safetensors"],
+            totalBytes: 9_900_000_000,
+            gated: false
+        )
+        #expect(flux3Check.isCompatible)
+
+        let krea2Check = MediaModelDownloadCatalog.evaluateRemoteRepoFiles(
+            repoID: "custom-org/krea-2-custom-q8",
+            modality: .image,
+            filenames: ["0.safetensors", "model.safetensors.index.json", "text_encoder/0.safetensors", "tokenizer/tokenizer.json", "vae/0.safetensors"],
+            totalBytes: 22_000_000_000,
+            gated: false
+        )
+        #expect(krea2Check.isCompatible)
+
+        let editCheck = MediaModelDownloadCatalog.evaluateRemoteRepoFiles(
+            repoID: "mflux-community/qwen-image-edit-2511-mflux-q8",
+            modality: .image,
+            filenames: ["transformer/0.safetensors", "text_encoder/0.safetensors", "tokenizer/tokenizer.json", "vae/0.safetensors"],
+            totalBytes: 18_000_000_000,
+            gated: false
+        )
+        #expect(!editCheck.isCompatible)
+
+        let hereticCheck = MediaModelDownloadCatalog.evaluateRemoteRepoFiles(
+            repoID: "vanch007/Qwen-Image-2.1-Heretic-mlx-8bit",
+            modality: .image,
+            filenames: ["transformer/0.safetensors", "text_encoder/0.safetensors", "processor/tokenizer.json", "vae/0.safetensors"],
+            totalBytes: 18_000_000_000,
+            gated: false
+        )
+        #expect(!hereticCheck.isCompatible)
+    }
+
+    @MainActor
+    @Test func queueRemoveJobClearFinishedAndClearAllPreserveLibraryAssets() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "media-queue-clear-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let modelDir = "images/Z-Image-Turbo"
+        try put(root, "\(modelDir)/transformer/0.safetensors")
+        try put(root, "\(modelDir)/text_encoder/0.safetensors")
+        try put(root, "\(modelDir)/vae/0.safetensors")
+        try put(root, "\(modelDir)/tokenizer/tokenizer.json", "{}")
+        let model = try #require(
+            MediaModelScanner(roots: [root.appending(path: "images")], commands: ["mflux-generate-z-image-turbo"], available: .max).scan().first
+        )
+
+        var settings = MediaSettings()
+        settings.prompt = "A glass prism"
+        settings.seed = 42
+        let request = try MediaRequest(model: model, settings: settings, commands: ["mflux-generate-z-image-turbo": URL(filePath: "/usr/bin/false")])
+
+        let scheduler = UnifiedMemoryCoordinator()
+        let library = MediaLibrary(root: root.appending(path: "library"))
+        let renderAttempts = OSAllocatedUnfairLock(initialState: 0)
+        let blockLLM = OSAllocatedUnfairLock(initialState: false)
+        let queue = MediaJobQueue(library: library, coordinator: scheduler, activeLLM: { blockLLM.withLock { $0 } }, available: { .max }) { _, url, _ in
+            let attempt = renderAttempts.withLock { state -> Int in
+                state += 1
+                return state
+            }
+            if attempt == 1 {
+                let ctx = try #require(CGContext(
+                    data: nil, width: 512, height: 512, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ))
+                let cgImage = try #require(ctx.makeImage())
+                let dst = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+                CGImageDestinationAddImage(dst, cgImage, nil)
+                #expect(CGImageDestinationFinalize(dst))
+            } else {
+                throw MediaFailure("Simulated failure")
+            }
+        }
+
+        // 1. Completed job -> saved to Library
+        let completedID = queue.enqueue(request)
+        for _ in 0..<200 where queue.jobs.first(where: { $0.id == completedID })?.state != .completed {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(queue.assets.contains { $0.id == completedID })
+
+        // 2. Failed job
+        let failedID = queue.enqueue(request)
+        for _ in 0..<200 where queue.jobs.first(where: { $0.id == failedID })?.state != .failed {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(queue.jobs.count == 2)
+
+        // 3. Queued job (held by activeLLM)
+        blockLLM.withLock { $0 = true }
+        let queuedID = queue.enqueue(request)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(queue.jobs.count == 3)
+
+        // removeJob removes only the failed job, preserving completed + queued
+        queue.removeJob(failedID)
+        #expect(queue.jobs.map(\.id) == [completedID, queuedID])
+
+        // clearFinishedJobs removes the completed job from Queue history, keeping the queued job AND preserving the saved Library asset!
+        queue.clearFinishedJobs()
+        #expect(queue.jobs.map(\.id) == [queuedID])
+        #expect(queue.assets.contains { $0.id == completedID })
+        #expect(FileManager.default.fileExists(atPath: library.image(completedID).path))
+
+        // clearAllJobs cancels active/queued jobs, empties Queue, releases coordinator, and still preserves Library assets!
+        queue.clearAllJobs()
+        #expect(queue.jobs.isEmpty)
+        #expect(!scheduler.rendering)
+        #expect(queue.assets.contains { $0.id == completedID })
+        #expect(FileManager.default.fileExists(atPath: library.image(completedID).path))
     }
 }

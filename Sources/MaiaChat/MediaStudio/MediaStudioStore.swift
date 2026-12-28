@@ -14,8 +14,10 @@ import UniformTypeIdentifiers
     var downloadLines: [String] = []
     var isDownloadingModel = false
     var isCheckingDownloadRepo = false
+    var checkingDownloadRepoID: String?
     var downloadPreflightMessage: String?
     var downloadSucceeded: Bool?
+    var latestImageJobID: UUID?
     var advanced = false
     @ObservationIgnored private var modelDownloadTask: Task<Void, Never>?
     var settings = MediaSettings()
@@ -113,6 +115,28 @@ import UniformTypeIdentifiers
     var asset: MediaAsset? { queue.assets.first { $0.id == selectedAsset } ?? queue.assets.first }
     var commands: [String: URL] { installations.reduce(into: [:]) { $0.merge($1.commands) { old, _ in old } } }
     var busy: Bool { queue.jobs.contains { [.queued, .running].contains($0.state) } }
+    var activeJobCount: Int { queue.jobs.count { [.queued, .running].contains($0.state) } }
+    var activeImageJob: MediaJob? {
+        queue.jobs.first { $0.request.settings.video == nil && $0.state == .running }
+            ?? queue.jobs.first { $0.request.settings.video == nil && $0.state == .queued }
+    }
+    var queuedImageCount: Int {
+        queue.jobs.count { $0.request.settings.video == nil && $0.state == .queued }
+    }
+    var latestFailedImageJob: MediaJob? {
+        guard activeImageJob == nil, let latestImageJobID else { return nil }
+        guard let job = queue.jobs.first(where: { $0.id == latestImageJobID && $0.request.settings.video == nil }) else {
+            return nil
+        }
+        return job.state == .failed ? job : nil
+    }
+    var displayedImageAsset: MediaAsset? {
+        if let latestImageJobID,
+           let matched = queue.assets.first(where: { $0.id == latestImageJobID && $0.settings.video == nil }) {
+            return matched
+        }
+        return queue.assets.first(where: { $0.settings.video == nil })
+    }
 
     func privatePrompt(_ text: String, privacy: PresentationPrivacy) -> Bool {
         privacy.masksPersonalInfo && (privacy.diagnostic(text) != text || remote.client?.containsCredential(text) == true)
@@ -158,10 +182,12 @@ import UniformTypeIdentifiers
         }
 
         isCheckingDownloadRepo = true
+        checkingDownloadRepoID = trimmed
         Task { [weak self] in
             guard let self else { return }
             let preflight = await MediaModelDownloadCatalog.inspectRemoteRepo(repoID: trimmed, modality: targetModality)
             self.isCheckingDownloadRepo = false
+            self.checkingDownloadRepoID = nil
             switch preflight.verdict {
             case .compatible:
                 do {
@@ -524,14 +550,14 @@ import UniformTypeIdentifiers
         options.negative = request.negativePrompt ?? ""
         options.size = request.size
         options.seed = request.seed
-        let defaultSteps = (model.mfluxBase?.contains("turbo") == true || model.mfluxBase == "schnell") ? 4 : 20
+        let defaultSteps = model.recommendedSteps
         options.steps = max(1, min(100, request.steps ?? defaultSteps))
         if let guidance = request.guidance {
             options.guidance = max(0, min(30, guidance))
-        } else if let fixed = model.fixedGuidance {
-            options.guidance = fixed
+        } else {
+            options.guidance = model.recommendedGuidance
         }
-        if model.remoteID == nil, let refURL = request.referenceImageURL {
+        if model.supportsReferenceImage, let refURL = request.referenceImageURL {
             options.reference = refURL
         }
 
@@ -685,10 +711,9 @@ import UniformTypeIdentifiers
         selectedID = id
         settings.engine = nil
         settings.sampler = .automatic
-        if selected?.remoteID != nil { settings.reference = nil }
-        let base = selected?.mfluxBase ?? ""
-        let isFast = base.contains("turbo") || base == "schnell" || base.hasPrefix("flux2-klein")
-        settings.steps = isFast ? 4 : 20
+        if selected?.supportsReferenceImage != true { settings.reference = nil }
+        settings.steps = selected?.recommendedSteps ?? 20
+        settings.guidance = selected?.recommendedGuidance ?? 3.5
     }
 
     func generate(_ retry: MediaJob? = nil) {
@@ -698,9 +723,12 @@ import UniformTypeIdentifiers
                 throw MediaFailure(id.hasPrefix("maia-remote:") ? "Reconnect Google Colab or the GPU server and retry." : "Reconnect the model folder and rescan.")
             }
             let request = try MediaRequest(model: model, settings: retry?.request.settings ?? settings, commands: commands)
-            selectedAsset = queue.enqueue(request, owner: retry?.owner)
+            let jobID = queue.enqueue(request, owner: retry?.owner)
+            selectedAsset = jobID
+            if request.settings.video == nil {
+                latestImageJobID = jobID
+            }
             error = queue.persistenceError
-            tab = .queue
         } catch { self.error = error.localizedDescription }
     }
 

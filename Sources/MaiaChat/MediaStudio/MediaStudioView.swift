@@ -10,6 +10,7 @@ struct MediaStudioView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: MediaStudioStore
     @ViewState private var deleting: MediaAsset?
+    @ViewState private var confirmClearAllQueue = false
     @FocusState private var promptFocused: Bool
     private var queue: MediaJobQueue { store.queue }
     private var clean: Bool { app.broadcastCleanMode }
@@ -26,7 +27,13 @@ struct MediaStudioView: View {
                     Spacer()
                 } else {
                     Picker("Media", selection: $store.tab) {
-                        ForEach(MediaStudioStore.Tab.allCases, id: \.self) { tab in Text(tab.rawValue).tag(tab) }
+                        ForEach(MediaStudioStore.Tab.allCases, id: \.self) { tab in
+                            if tab == .queue && store.activeJobCount > 0 {
+                                Text("\(tab.rawValue) (\(store.activeJobCount))").tag(tab)
+                            } else {
+                                Text(tab.rawValue).tag(tab)
+                            }
+                        }
                     }
                     .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 420).fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -87,6 +94,17 @@ struct MediaStudioView: View {
                 do { try queue.delete(asset.id) } catch { store.error = "Unable to remove the item. Check the library folder." }
             }
         }
+        .confirmationDialog(
+            "Cancel active renders and clear the queue?",
+            isPresented: $confirmClearAllQueue,
+            titleVisibility: .visible
+        ) {
+            Button("Cancel & Clear Queue", role: .destructive) {
+                queue.clearAllJobs()
+            }
+        } message: {
+            Text("Stops any running or queued renders and clears the queue list. Completed images and videos stay in your Library.")
+        }
     }
 
     private var canGenerate: Bool {
@@ -118,7 +136,9 @@ struct MediaStudioView: View {
                                 }.labelsHidden().id(colorScheme)
                             }
                             if store.selected?.remoteID == nil {
-                                reference
+                                if store.selected?.supportsReferenceImage != false {
+                                    reference
+                                }
                                 Divider()
                                 DisclosureGroup("Advanced", isExpanded: $store.advanced) {
                                     advanced.padding(.top, 12)
@@ -128,12 +148,21 @@ struct MediaStudioView: View {
                         .controlSize(.large).padding(24).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Divider()
-                    Button { store.generate() } label: {
-                        Text(store.busy ? "Add to queue" : "Generate").font(app.studioStore.uiFont(14, weight: .medium)).frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let activeJob = store.activeImageJob {
+                            inlineImageJobStatus(activeJob)
+                        } else if let failedJob = store.latestFailedImageJob {
+                            inlineImageJobFailure(failedJob)
+                        }
+                        Button { store.generate() } label: {
+                            Text(store.busy ? "Queue another" : "Generate")
+                                .font(app.studioStore.uiFont(14, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .buttonStyle(StudioPrimaryButtonStyle(controlSize: .large))
+                        .disabled(!canGenerate).opacity(canGenerate ? 1 : 0.5)
                     }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .buttonStyle(StudioPrimaryButtonStyle(controlSize: .large))
-                    .disabled(!canGenerate).opacity(canGenerate ? 1 : 0.5)
                     .padding(20)
                 }
                 .frame(width: min(448, max(336, geo.size.width * 0.39))).background(Theme.cardBackground)
@@ -141,6 +170,84 @@ struct MediaStudioView: View {
                 canvas
             }
         }
+    }
+
+    private func inlineImageJobStatus(_ job: MediaJob) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.mini)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(job.state == .running ? "Generating image…" : "Queued for generation")
+                        .font(app.studioStore.uiFont(12.5, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    HStack(spacing: 6) {
+                        Text(job.request.model.displayName(privateMode: clean))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if store.queuedImageCount > (job.state == .queued ? 1 : 0) {
+                            let extra = store.queuedImageCount - (job.state == .queued ? 1 : 0)
+                            Text("· +\(extra) queued")
+                        }
+                    }
+                    .font(app.studioStore.uiFont(11.5))
+                    .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer(minLength: 4)
+                TimelineView(.periodic(from: .now, by: 1)) { time in
+                    if job.started != nil {
+                        Text("\(job.elapsed(at: time.date), specifier: "%.1f") s")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                Button("Cancel", role: .destructive) {
+                    queue.cancel(job.id)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            if job.state == .running {
+                RenderProgress(job: job)
+                    .font(app.studioStore.uiFont(11.5))
+            } else if !job.message.isEmpty {
+                Text(app.redactedDiagnostic(job.message))
+                    .font(app.studioStore.uiFont(11.5))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairlineStrong))
+    }
+
+    private func inlineImageJobFailure(_ job: MediaJob) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Theme.danger)
+                    .font(.system(size: 12))
+                    .padding(.top, 2)
+                Text(app.redactedDiagnostic(job.message.isEmpty ? "Image generation failed." : job.message))
+                    .font(app.studioStore.uiFont(12))
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+            }
+            HStack(spacing: 8) {
+                Button("Retry") { store.generate(job) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button("Dismiss") { queue.removeJob(job.id) }
+                    .buttonStyle(.plain)
+                    .font(app.studioStore.uiFont(12))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .padding(10)
+        .background(Theme.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.danger.opacity(0.3)))
     }
 
     private func heading(_ text: String) -> some View {
@@ -218,25 +325,122 @@ struct MediaStudioView: View {
 
     private var canvas: some View {
         VStack(spacing: 16) {
-            if let asset = queue.assets.first(where: { $0.settings.video == nil }) {
-                MediaPreview(url: queue.library.image(asset.id))
-                Button("View in Library") { store.selectedAsset = asset.id; store.tab = .library }
+            if let asset = store.displayedImageAsset {
+                ZStack {
+                    MediaPreview(url: queue.library.image(asset.id))
+                        .id(asset.id)
+                        .opacity(store.activeImageJob != nil ? 0.42 : 1.0)
+                    if let activeJob = store.activeImageJob {
+                        canvasProgressCard(activeJob, compactOverlay: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if store.activeImageJob == nil {
+                    VStack(spacing: 8) {
+                        Text("\(clean ? "Private model" : asset.modelName) · \(asset.settings.outputLabel) · \(asset.settings.steps) steps · \(asset.duration, specifier: "%.1f") s")
+                            .font(app.studioStore.uiFont(12))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                        HStack(spacing: 10) {
+                            Button {
+                                if let image = NSImage(contentsOf: queue.library.image(asset.id)) {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.writeObjects([image])
+                                }
+                            } label: {
+                                Label("Copy image", systemImage: "doc.on.doc")
+                            }
+                            if !clean {
+                                Button {
+                                    NSWorkspace.shared.activateFileViewerSelecting([queue.library.image(asset.id)])
+                                } label: {
+                                    Label("Reveal in Finder", systemImage: "folder")
+                                }
+                            }
+                            Button("View in Library") {
+                                store.selectedAsset = asset.id
+                                store.tab = .library
+                            }
+                        }
+                        .controlSize(.regular)
+                    }
+                }
             } else {
-                let size = store.settings.size.dimensions
+                let targetSize = store.activeImageJob?.request.settings.size.dimensions ?? store.settings.size.dimensions
                 RoundedRectangle(cornerRadius: 8)
                     .fill(Theme.codeBackground)
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.hairlineStrong, style: StrokeStyle(lineWidth: 1, dash: [6, 5])))
-                    .aspectRatio(CGFloat(size.0) / CGFloat(size.1), contentMode: .fit)
+                    .aspectRatio(CGFloat(targetSize.0) / CGFloat(targetSize.1), contentMode: .fit)
                     .overlay {
-                        VStack(spacing: 12) {
-                            Image(systemName: "viewfinder").font(.system(size: 32))
-                            Text("\(size.0) × \(size.1)").monospacedDigit()
-                        }.foregroundStyle(Theme.textSecondary)
+                        if let activeJob = store.activeImageJob {
+                            canvasProgressCard(activeJob, compactOverlay: false)
+                        } else {
+                            VStack(spacing: 12) {
+                                Image(systemName: "viewfinder").font(.system(size: 32))
+                                Text("\(targetSize.0) × \(targetSize.1)").monospacedDigit()
+                            }.foregroundStyle(Theme.textSecondary)
+                        }
                     }
                 Label(store.selected?.remoteID == nil ? "Rendered locally on this Mac" : "Rendered on the remote GPU", systemImage: store.selected?.remoteID == nil ? "desktopcomputer" : "network").foregroundStyle(Theme.textSecondary)
             }
         }
         .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func canvasProgressCard(_ job: MediaJob, compactOverlay: Bool) -> some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(job.state == .running ? "Generating image…" : "Waiting in queue…")
+                    .font(app.studioStore.uiFont(14, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+            }
+            Text(masked(job.request.settings.prompt) ? "Private prompt" : job.request.settings.prompt)
+                .font(app.studioStore.uiFont(12.5))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+            Text("\(job.request.model.displayName(privateMode: clean)) · \(job.request.settings.outputLabel)")
+                .font(app.studioStore.uiFont(11.5))
+                .foregroundStyle(Theme.textMuted)
+            if job.state == .running {
+                RenderProgress(job: job)
+                    .frame(maxWidth: 320)
+            } else if !job.message.isEmpty {
+                Text(app.redactedDiagnostic(job.message))
+                    .font(app.studioStore.uiFont(12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+            }
+            HStack(spacing: 12) {
+                TimelineView(.periodic(from: .now, by: 1)) { time in
+                    if job.started != nil {
+                        Text("Elapsed \(job.elapsed(at: time.date), specifier: "%.1f") s")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                Button("Cancel", role: .destructive) {
+                    queue.cancel(job.id)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: 380)
+        .background(
+            compactOverlay ? Theme.cardBackground.opacity(0.95) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 12)
+        )
+        .overlay {
+            if compactOverlay {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairlineStrong)
+            }
+        }
+        .shadow(color: compactOverlay ? .black.opacity(0.18) : .clear, radius: 14, y: 4)
     }
 
     @ViewBuilder private var library: some View {
@@ -308,39 +512,89 @@ struct MediaStudioView: View {
             ContentUnavailableView("Queue is empty", systemImage: "list.bullet.rectangle", description: Text("Start a generation in Images or Video to track it here."))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(queue.jobs.reversed()) { job in
-                        HStack(spacing: 16) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(masked(job.request.settings.prompt) ? "Private prompt" : job.request.settings.prompt)
-                                    .lineLimit(2).font(app.studioStore.uiFont(15, weight: .medium))
-                                Text("\(job.request.model.displayName(privateMode: clean))   ·   \(job.request.engine.rawValue)   ·   \(job.request.settings.outputLabel)")
-                                    .foregroundStyle(Theme.textSecondary)
-                                if job.state == .running {
-                                    RenderProgress(job: job)
+            let activeCount = queue.jobs.count { [.queued, .running].contains($0.state) }
+            let finishedCount = queue.jobs.count - activeCount
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Text(
+                        activeCount > 0
+                            ? "\(activeCount) active · \(finishedCount) finished"
+                            : "\(queue.jobs.count) \(queue.jobs.count == 1 ? "request" : "requests") in queue history"
+                    )
+                    .font(app.studioStore.uiFont(12.5, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    Spacer()
+                    if finishedCount > 0 {
+                        Button("Clear Finished") {
+                            queue.clearFinishedJobs()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Remove completed, failed, and cancelled requests from the queue (keeps saved files in Library)")
+                    }
+                    Button("Clear All", role: .destructive) {
+                        if activeCount > 0 {
+                            confirmClearAllQueue = true
+                        } else {
+                            queue.clearAllJobs()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Remove all queue entries (keeps saved files in Library)")
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .background(Theme.cardBackground)
+                Divider()
+
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(queue.jobs.reversed()) { job in
+                            HStack(spacing: 14) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(masked(job.request.settings.prompt) ? "Private prompt" : job.request.settings.prompt)
+                                        .lineLimit(2).font(app.studioStore.uiFont(15, weight: .medium))
+                                    Text("\(job.request.model.displayName(privateMode: clean))   ·   \(job.request.engine.rawValue)   ·   \(job.request.settings.outputLabel)")
+                                        .foregroundStyle(Theme.textSecondary)
+                                    if job.state == .running {
+                                        RenderProgress(job: job)
+                                    }
+                                    if !job.message.isEmpty { Text(app.redactedDiagnostic(job.message)).foregroundStyle(job.state == .failed ? Theme.danger : Theme.textSecondary) }
                                 }
-                                if !job.message.isEmpty { Text(app.redactedDiagnostic(job.message)).foregroundStyle(job.state == .failed ? Theme.danger : Theme.textSecondary) }
-                            }
-                            Spacer()
-                            TimelineView(.periodic(from: .now, by: 1)) { time in
-                                VStack(alignment: .trailing, spacing: 4) {
-                                    Text(job.state.rawValue.capitalized)
-                                    if job.started != nil {
-                                        Text("\(job.elapsed(at: time.date), specifier: "%.1f") s").monospacedDigit().foregroundStyle(Theme.textSecondary)
+                                Spacer()
+                                TimelineView(.periodic(from: .now, by: 1)) { time in
+                                    VStack(alignment: .trailing, spacing: 4) {
+                                        Text(job.state.rawValue.capitalized)
+                                        if job.started != nil {
+                                            Text("\(job.elapsed(at: time.date), specifier: "%.1f") s").monospacedDigit().foregroundStyle(Theme.textSecondary)
+                                        }
                                     }
                                 }
-                            }
-                            switch job.state {
-                            case .queued, .running: Button("Cancel") { queue.cancel(job.id) }
-                            case .failed, .cancelled: Button("Retry") { store.generate(job) }
-                            case .completed:
-                                if queue.assets.contains(where: { $0.id == job.id }) {
-                                    Button(job.request.settings.video == nil ? "View image" : "View video") { store.selectedAsset = job.id; store.tab = .library }
+                                switch job.state {
+                                case .queued, .running:
+                                    Button("Cancel") { queue.cancel(job.id) }
+                                case .failed, .cancelled:
+                                    Button("Retry") { store.generate(job) }
+                                case .completed:
+                                    if queue.assets.contains(where: { $0.id == job.id }) {
+                                        Button(job.request.settings.video == nil ? "View image" : "View video") { store.selectedAsset = job.id; store.tab = .library }
+                                    }
                                 }
-                            }
-                        }.padding(24)
-                        Divider()
+                                if job.state != .running && job.state != .queued {
+                                    Button(role: .destructive) {
+                                        queue.removeJob(job.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .accessibilityLabel("Delete queue request")
+                                    .help("Remove this request from the queue (keeps any saved image/video in Library)")
+                                }
+                            }.padding(24)
+                            Divider()
+                        }
                     }
                 }
             }

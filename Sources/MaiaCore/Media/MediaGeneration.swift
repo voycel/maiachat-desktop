@@ -145,11 +145,13 @@ public struct MediaRequest: Codable, Sendable {
         if engine == .mflux {
             args += ["--model", model.url.path, "--base-model", model.mfluxBase ?? "",
                      "--prompt=" + settings.prompt, "--output", output.path, "--no-exif"]
-            if model.mfluxBase != "z-image-turbo" && model.mfluxBase != "ernie-image-turbo" {
+            if !model.omitsMFLUXGuidanceFlag {
                 args += ["--guidance", String(settings.guidance)]
             }
             if settings.sampler == .linear { args += ["--scheduler", "linear"] }
-            if let reference = settings.reference { args += ["--image-path", reference.path, "--image-strength", "0.5"] }
+            if model.supportsReferenceImage, let reference = settings.reference {
+                args += ["--image-path", reference.path, "--image-strength", "0.5"]
+            }
             if !settings.negative.isEmpty { args.append("--negative-prompt=" + settings.negative) }
         } else {
             args += ["-m", model.url.path, "-p", settings.prompt, "-o", output.path, "--cfg-scale", String(settings.guidance),
@@ -169,9 +171,68 @@ public struct MediaRequest: Codable, Sendable {
 extension MediaModelDescriptor {
     public var fixedGuidance: Double? {
         switch mfluxBase {
-        case "z-image-turbo": 0
-        case "qwen-image-2.1-turbo", "ernie-image-turbo": 1
+        case "z-image-turbo", "schnell", "flux3-image-klein", "iris-3b", "boogu-image-turbo", "lens-turbo": 0
+        case "qwen-image-2.1-turbo", "ernie-image-turbo", "flux2-klein-4b", "flux2-klein-9b", "flux2-klein-9b-kv",
+             "ideogram-4-fp8", "fibo-lite": 1
         default: nil
+        }
+    }
+
+    public var omitsMFLUXGuidanceFlag: Bool {
+        switch mfluxBase {
+        case "z-image-turbo", "ernie-image-turbo", "schnell", "flux3-image-klein", "flux2-klein-4b",
+             "flux2-klein-9b", "flux2-klein-9b-kv", "ideogram-4-fp8", "iris-3b", "boogu-image-turbo", "lens-turbo":
+            true
+        default:
+            false
+        }
+    }
+
+    public var supportsReferenceImage: Bool {
+        guard remoteID == nil else { return false }
+        guard compatibleEngines.contains(.mflux), let base = mfluxBase else { return true }
+        if base.hasPrefix("flux3") || base.hasPrefix("ideogram") || base.hasPrefix("moss-image")
+            || base.hasPrefix("fibo2") || base.hasPrefix("anima") || base.hasPrefix("iris")
+            || base.hasPrefix("ming") || base.hasPrefix("boogu") || base.hasPrefix("lens") {
+            return false
+        }
+        return true
+    }
+
+    public var recommendedSteps: Int {
+        switch mfluxBase {
+        case "schnell", "flux2-klein-4b", "flux2-klein-9b", "flux2-klein-9b-kv", "iris-3b", "boogu-image-turbo", "lens-turbo":
+            4
+        case "qwen-image-2.1-turbo", "krea-2", "ernie-image-turbo", "fibo-lite":
+            8
+        case "z-image-turbo":
+            9
+        case "anima-turbo":
+            10
+        case "ming-image-design":
+            12
+        case "flux3-image-klein":
+            16
+        case "ideogram-4-fp8", "qwen-image":
+            20
+        case "dev", "krea-dev", "krea-2-raw":
+            25
+        case "qwen-image-2.1", "anima-aesthetic", "anima-base", "moss-image-sft", "moss-image-base",
+             "fibo", "fibo2", "z-image", "ernie-image", "flux3-image-klein-base",
+             "flux2-klein-base-4b", "flux2-klein-base-9b", "iris-3b-base":
+            30
+        default:
+            20
+        }
+    }
+
+    public var recommendedGuidance: Double {
+        if let fixed = fixedGuidance { return fixed }
+        return switch mfluxBase {
+        case "krea-2", "anima-turbo": 1.0
+        case "moss-image-sft", "moss-image-base", "iris-3b-base": 3.0
+        case "fibo", "fibo2": 5.0
+        default: 3.5
         }
     }
 }
@@ -475,6 +536,37 @@ public struct MediaJob: Identifiable, Codable, Sendable {
         jobs[i].message = ""
         persist()
         if current { worker?.cancel() }
+    }
+
+    /// Removes a single job from the queue without deleting any completed asset saved in the Library.
+    /// If the job is currently queued or running, it is cancelled cleanly first.
+    public func removeJob(_ id: UUID) {
+        guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
+        if [.queued, .running].contains(jobs[i].state) {
+            cancel(id)
+        }
+        jobs.removeAll { $0.id == id }
+        persist()
+    }
+
+    /// Clears all non-active jobs (completed, failed, cancelled) from the queue while keeping saved Library assets intact.
+    public func clearFinishedJobs() {
+        let before = jobs.count
+        jobs.removeAll { ![.queued, .running].contains($0.state) }
+        if jobs.count != before {
+            persist()
+        }
+    }
+
+    /// Cancels any active/queued renders and empties the queue list without deleting saved Library assets.
+    public func clearAllJobs() {
+        let activeIDs = jobs.filter { [.queued, .running].contains($0.state) }.map(\.id)
+        for id in activeIDs {
+            cancel(id)
+        }
+        guard !jobs.isEmpty else { return }
+        jobs.removeAll()
+        persist()
     }
 
     public func stop() {

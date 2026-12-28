@@ -2,15 +2,22 @@ import AppKit
 import MaiaCore
 import SwiftUI
 
-/// Direct Hugging Face downloader for local Apple Silicon Image & Video models (Standard/Base & Uncensored).
-/// Downloads run on `MediaStudioStore` in the background so you can close this sheet at any time and
-/// keep using MaiaChat while large weights download into `~/AI-Models/{images,video}/<name>`.
+/// Direct Hugging Face downloader for local Apple Silicon Image & Video models.
+/// Supports both the Verified Curated catalog (pre-checked single-model pipelines & targeted video bundles)
+/// and live Top 50 Hugging Face Hub discovery sorted by Most Downloads or Most Likes.
 struct MediaModelDownloaderSheet: View {
     var initialModality: MediaModelDescriptor.Modality = .image
     let store: MediaStudioStore
 
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+
+    enum BrowseSource: String, CaseIterable, Identifiable {
+        case curated = "Verified Curated"
+        case popular = "Popular on HF (Top 50)"
+
+        var id: String { rawValue }
+    }
 
     enum ProfileFilter: String, CaseIterable, Identifiable {
         case all = "All"
@@ -20,12 +27,20 @@ struct MediaModelDownloaderSheet: View {
         var id: String { rawValue }
     }
 
+    @ViewState private var browseSource: BrowseSource = .curated
     @ViewState private var modality: MediaModelDescriptor.Modality = .image
     @ViewState private var profileFilter: ProfileFilter = .all
+    @ViewState private var hubSort: MediaHubSortOrder = .downloads
     @ViewState private var query = ""
+    @ViewState private var hubSearchQuery = ""
     @ViewState private var customRepoID = ""
     @ViewState private var didInit = false
     @ViewState private var pendingTrash: MediaModelDescriptor?
+
+    @ViewState private var hubModels: [MediaHubModelItem] = []
+    @ViewState private var isLoadingHub = false
+    @ViewState private var hubError: String?
+    @ViewState private var hubFetchToken = 0
 
     private var filteredEntries: [MediaDownloadCatalogEntry] {
         let profile: MediaModelContentProfile? = switch profileFilter {
@@ -51,41 +66,10 @@ struct MediaModelDownloaderSheet: View {
             filterBar
             Divider().overlay(Theme.hairline)
 
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(filteredEntries) { entry in
-                        entryRow(entry)
-                        if entry.id != filteredEntries.last?.id {
-                            Divider().overlay(Theme.hairline)
-                        }
-                    }
-
-                    if filteredEntries.isEmpty {
-                        VStack(spacing: Theme.space2) {
-                            Image(systemName: profileFilter == .uncensored && modality == .video ? "checkmark.shield" : "magnifyingglass")
-                                .font(.system(size: 20))
-                                .foregroundStyle(Theme.textMuted)
-                            Text(
-                                profileFilter == .uncensored && modality == .video
-                                    ? "No curated uncensored local video models verified yet"
-                                    : "No curated models match this filter"
-                            )
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Theme.textSecondary)
-                            Text(
-                                profileFilter == .uncensored && modality == .video
-                                    ? "Only single-model packages verified to run locally on mlx-video, ComfyUI, or sd.cpp are listed here. Switch to Standard / Base, or use Google Colab GPU for other video architectures."
-                                    : "Paste a complete MFLUX pipeline Hugging Face repo ID above to download directly into ~/AI-Models/media/\(modality == .video ? "video" : "images")/"
-                            )
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(Theme.textMuted)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: 460)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(Theme.space6)
-                    }
-                }
+            if browseSource == .curated {
+                curatedList
+            } else {
+                popularHubList
             }
 
             if store.activeDownloadRepoID != nil || !store.downloadLines.isEmpty {
@@ -93,13 +77,17 @@ struct MediaModelDownloaderSheet: View {
                 downloadConsole
             }
         }
-        .frame(width: 760, height: 640)
+        .frame(width: 820, height: 680)
         .background(Theme.windowBackground)
         .onAppear {
             if !didInit {
                 didInit = true
                 modality = initialModality
             }
+        }
+        .task(id: "\(browseSource.rawValue)|\(modality.rawValue)|\(hubSort.rawValue)|\(hubFetchToken)") {
+            guard browseSource == .popular else { return }
+            await loadPopularHubModels()
         }
         .confirmationDialog(
             "Move \(pendingTrash?.name ?? "model") to Trash?",
@@ -113,6 +101,28 @@ struct MediaModelDownloaderSheet: View {
         } message: { item in
             let folder = store.trashTargetURL(for: item)?.lastPathComponent ?? item.url.lastPathComponent
             Text("Moves \(folder) to macOS Trash so you can reclaim disk space.")
+        }
+    }
+
+    private func loadPopularHubModels() async {
+        isLoadingHub = true
+        hubError = nil
+        do {
+            let results = try await MediaModelDownloadCatalog.fetchPopularHubModels(
+                modality: modality,
+                sort: hubSort,
+                searchQuery: hubSearchQuery,
+                limit: 50
+            )
+            if !Task.isCancelled {
+                hubModels = results
+                isLoadingHub = false
+            }
+        } catch {
+            if !Task.isCancelled {
+                hubError = error.localizedDescription
+                isLoadingHub = false
+            }
         }
     }
 
@@ -147,24 +157,83 @@ struct MediaModelDownloaderSheet: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 170)
+                .frame(width: 150)
 
-                Picker("Profile", selection: $profileFilter) {
-                    ForEach(ProfileFilter.allCases) { p in
-                        Text(p.rawValue).tag(p)
+                Picker("Browse", selection: $browseSource) {
+                    ForEach(BrowseSource.allCases) { source in
+                        Text(source.rawValue).tag(source)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 280)
+                .frame(width: 295)
 
-                TextField("Filter catalog…", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
+                Spacer(minLength: 4)
+
+                if browseSource == .curated {
+                    Text("\(filteredEntries.count) verified")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Theme.textMuted)
+                } else {
+                    Text(isLoadingHub ? "Loading HF…" : "Top \(hubModels.count) on HF")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Theme.textMuted)
+                }
             }
 
             HStack(spacing: Theme.space2) {
-                TextField("Or paste a complete MFLUX / MLX Hugging Face repo ID (checked before download)", text: $customRepoID)
+                if browseSource == .curated {
+                    Picker("Profile", selection: $profileFilter) {
+                        ForEach(ProfileFilter.allCases) { p in
+                            Text(p.rawValue).tag(p)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 270)
+
+                    TextField("Filter verified catalog…", text: $query)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                } else {
+                    Picker("Sort", selection: $hubSort) {
+                        ForEach(MediaHubSortOrder.allCases) { order in
+                            Text(order.rawValue).tag(order)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 250)
+
+                    TextField(
+                        modality == .image
+                            ? "Search Hugging Face image models (e.g. flux3, krea, ideogram, qwen)…"
+                            : "Search Hugging Face video models (e.g. wan2.2, ltx, hunyuan)…",
+                        text: $hubSearchQuery
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .onSubmit {
+                        hubFetchToken += 1
+                    }
+
+                    Button {
+                        hubFetchToken += 1
+                    } label: {
+                        if isLoadingHub {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Label("Search", systemImage: "magnifyingglass")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isLoadingHub)
+                }
+            }
+
+            HStack(spacing: Theme.space2) {
+                TextField("Or paste any Hugging Face repo ID (preflight-checked before download)", text: $customRepoID)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12, design: .monospaced))
                     .controlSize(.small)
@@ -173,7 +242,7 @@ struct MediaModelDownloaderSheet: View {
                         store.downloadPreflightMessage = nil
                     }
 
-                Button(store.isCheckingDownloadRepo ? "Checking…" : "Download Repo") {
+                Button(store.isCheckingDownloadRepo && store.checkingDownloadRepoID == customRepoID.trimmingCharacters(in: .whitespacesAndNewlines) ? "Checking…" : "Download Repo") {
                     store.startModelDownload(repoID: customRepoID, modality: modality)
                 }
                 .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
@@ -213,15 +282,113 @@ struct MediaModelDownloaderSheet: View {
         .background(Theme.sidebarBackground)
     }
 
-    private func matchingLocalModel(for entry: MediaDownloadCatalogEntry) -> MediaModelDescriptor? {
-        let folderKey = entry.resolvedFolderName
-        let repoSlug = HuggingFaceCatalog.sanitizedFolderName(for: entry.repoID)
+    private var curatedList: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(filteredEntries) { entry in
+                    entryRow(entry)
+                    if entry.id != filteredEntries.last?.id {
+                        Divider().overlay(Theme.hairline)
+                    }
+                }
+
+                if filteredEntries.isEmpty {
+                    VStack(spacing: Theme.space2) {
+                        Image(systemName: profileFilter == .uncensored && modality == .video ? "checkmark.shield" : "magnifyingglass")
+                            .font(.system(size: 20))
+                            .foregroundStyle(Theme.textMuted)
+                        Text(
+                            profileFilter == .uncensored && modality == .video
+                                ? "No curated uncensored local video models verified yet"
+                                : "No curated models match this filter"
+                        )
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        Text(
+                            profileFilter == .uncensored && modality == .video
+                                ? "Switch to Popular on HF (Top 50) to browse live Hugging Face video repos, or use Google Colab GPU."
+                                : "Try Popular on HF (Top 50) or paste a complete MFLUX Hugging Face repo ID above."
+                        )
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.textMuted)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 460)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(Theme.space6)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var popularHubList: some View {
+        if isLoadingHub && hubModels.isEmpty {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("Fetching Top 50 \(modality == .image ? "image" : "video") models from Hugging Face…")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let hubError, hubModels.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "wifi.exclamationmark")
+                    .font(.system(size: 22))
+                    .foregroundStyle(Theme.working)
+                Text("Could not load Hugging Face Top 50")
+                    .font(.system(size: 13, weight: .medium))
+                Text(hubError)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textMuted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 440)
+                Button("Retry") { hubFetchToken += 1 }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if hubModels.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 20))
+                    .foregroundStyle(Theme.textMuted)
+                Text("No Hugging Face models matched your search")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                if !hubSearchQuery.isEmpty {
+                    Button("Clear Search") {
+                        hubSearchQuery = ""
+                        hubFetchToken += 1
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(hubModels.enumerated()), id: \.element.id) { index, item in
+                        hubRow(item, rank: index + 1)
+                        if item.id != hubModels.last?.id {
+                            Divider().overlay(Theme.hairline)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func matchingLocalModel(forRepoID repoID: String, folderKey: String? = nil, modality targetModality: MediaModelDescriptor.Modality) -> MediaModelDescriptor? {
+        let repoSlug = HuggingFaceCatalog.sanitizedFolderName(for: repoID)
         return store.models.first { model in
-            guard model.modality == entry.modality && (model.status == .ready || model.status == .memory) else { return false }
+            guard model.modality == targetModality && (model.status == .ready || model.status == .memory) else { return false }
             let path = model.url.path
-            return path.localizedCaseInsensitiveContains("/\(folderKey)")
-                || model.name.localizedCaseInsensitiveContains(folderKey)
-                || path.localizedCaseInsensitiveContains("/\(repoSlug)")
+            if let folderKey, !folderKey.isEmpty,
+               (path.localizedCaseInsensitiveContains("/\(folderKey)") || model.name.localizedCaseInsensitiveContains(folderKey)) {
+                return true
+            }
+            return path.localizedCaseInsensitiveContains("/\(repoSlug)")
                 || model.name.localizedCaseInsensitiveContains(repoSlug)
         }
     }
@@ -229,7 +396,7 @@ struct MediaModelDownloaderSheet: View {
     private func entryRow(_ entry: MediaDownloadCatalogEntry) -> some View {
         let totalRAM = Int(app.engineStore.memory.totalGB.rounded())
         let fitsMac = totalRAM == 0 || totalRAM >= entry.recommendedRAMGB
-        let localModel = matchingLocalModel(for: entry)
+        let localModel = matchingLocalModel(forRepoID: entry.repoID, folderKey: entry.resolvedFolderName, modality: entry.modality)
         let isThisDownloading = store.isDownloadingModel && store.activeDownloadRepoID == entry.repoID
 
         return HStack(alignment: .top, spacing: Theme.space3) {
@@ -320,6 +487,134 @@ struct MediaModelDownloaderSheet: View {
         }
         .padding(.horizontal, Theme.space4)
         .padding(.vertical, 12)
+    }
+
+    private func hubRow(_ item: MediaHubModelItem, rank: Int) -> some View {
+        let curated = item.curatedEntryID.flatMap { id in MediaModelDownloadCatalog.all.first { $0.id == id } }
+        let localModel = matchingLocalModel(
+            forRepoID: item.repoID,
+            folderKey: curated?.resolvedFolderName,
+            modality: item.modality
+        )
+        let isThisDownloading = store.isDownloadingModel && store.activeDownloadRepoID?.caseInsensitiveCompare(item.repoID) == .orderedSame
+        let isThisChecking = store.isCheckingDownloadRepo && store.checkingDownloadRepoID?.caseInsensitiveCompare(item.repoID) == .orderedSame
+
+        return HStack(alignment: .center, spacing: Theme.space3) {
+            Text("#\(rank)")
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(Theme.textMuted)
+                .frame(width: 30, alignment: .trailing)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(curated?.displayName ?? item.modelName)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    if item.isVerifiedCurated {
+                        StudioTag(
+                            text: "Verified",
+                            foreground: Theme.done,
+                            background: Theme.done.opacity(0.14),
+                            border: Theme.done.opacity(0.3)
+                        )
+                    }
+                    StudioTag(text: item.engineHint, monospaced: true)
+                    if item.gated {
+                        StudioTag(text: "HF Gated", foreground: Theme.working, monospaced: true)
+                    }
+                }
+
+                HStack(spacing: Theme.space3) {
+                    Text(item.repoID)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Theme.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Label(MediaHubModelItem.formatMetric(item.downloads), systemImage: "arrow.down.circle")
+                        .font(.system(size: 11, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                        .help("30-day Hugging Face downloads")
+                    Label(MediaHubModelItem.formatMetric(item.likes), systemImage: "heart")
+                        .font(.system(size: 11, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                        .help("Hugging Face likes")
+                    if let curated {
+                        Text(String(format: "~%.1f GB", curated.approxSizeGB))
+                            .font(.system(size: 11, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+            }
+
+            Spacer(minLength: Theme.space2)
+
+            HStack(spacing: 6) {
+                Button {
+                    NSWorkspace.shared.open(item.hubURL)
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("View \(item.repoID) on Hugging Face")
+
+                if let localModel {
+                    StudioTag(
+                        text: "On Disk",
+                        foreground: Theme.done,
+                        background: Theme.done.opacity(0.14),
+                        border: Theme.done.opacity(0.3)
+                    )
+                    if !app.broadcastCleanMode && store.canTrashLocalModel(localModel) {
+                        Button(role: .destructive) {
+                            pendingTrash = localModel
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(store.isDownloadingModel || store.scanning)
+                        .help("Move \(item.modelName) to Trash")
+                    }
+                } else if isThisDownloading {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text("Downloading…")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.accentInk)
+                    }
+                } else if isThisChecking {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text("Checking…")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                } else {
+                    Button("Download") {
+                        if let curated {
+                            store.startModelDownload(entry: curated)
+                        } else {
+                            store.startModelDownload(repoID: item.repoID, modality: item.modality)
+                        }
+                    }
+                    .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
+                    .disabled(store.isDownloadingModel || store.isCheckingDownloadRepo)
+                    .help(
+                        curated != nil
+                            ? "Download verified MaiaChat bundle"
+                            : "Checks local engine compatibility on Hugging Face before downloading"
+                    )
+                }
+            }
+        }
+        .padding(.horizontal, Theme.space4)
+        .padding(.vertical, 10)
     }
 
     private var downloadConsole: some View {

@@ -4,9 +4,15 @@ extension EngineDescriptor {
     public static func mediaCommands(_ engine: MediaEngine) -> [String] {
         switch engine {
         case .remote: []
-        case .mflux: ["mflux-generate-z-image-turbo", "mflux-generate-z-image", "mflux-generate-qwen-2.1",
-                      "mflux-generate-qwen", "mflux-generate-flux2", "mflux-generate-ernie-image-turbo",
-                      "mflux-generate-ernie-image", "mflux-generate"]
+        case .mflux: [
+            "mflux-generate-flux3", "mflux-generate-flux2", "mflux-generate-krea2",
+            "mflux-generate-ideogram4", "mflux-generate-qwen-2.1", "mflux-generate-qwen",
+            "mflux-generate-z-image-turbo", "mflux-generate-z-image",
+            "mflux-generate-ernie-image-turbo", "mflux-generate-ernie-image",
+            "mflux-generate-moss-image", "mflux-generate-fibo2", "mflux-generate-fibo",
+            "mflux-generate-anima", "mflux-generate-iris", "mflux-generate-ming",
+            "mflux-generate-boogu", "mflux-generate-lens", "mflux-generate",
+        ]
         case .sd: ["sd-cli", "sd", "sd-server"]
         case .comfy: ["comfy"]
         case .mlxVideo: ["mlx_video.wan_2.generate"]

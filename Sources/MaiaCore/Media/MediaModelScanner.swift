@@ -7,7 +7,10 @@ public enum MediaEngine: String, CaseIterable, Codable, Sendable {
 }
 
 public enum MediaFamily: String, Codable, Sendable, CaseIterable {
-    case zImage = "Z-Image", qwen = "Qwen-Image", flux = "FLUX", ernie = "ERNIE-Image", sdxl = "SDXL", sd3 = "SD3"
+    case zImage = "Z-Image", qwen = "Qwen-Image", flux = "FLUX", ernie = "ERNIE-Image"
+    case krea2 = "Krea-2", ideogram = "Ideogram", moss = "MOSS-Image", fibo = "FIBO"
+    case anima = "Anima", iris = "Iris", ming = "Ming", boogu = "Boogu", lens = "Lens"
+    case sdxl = "SDXL", sd3 = "SD3"
     case stable = "Stable Diffusion", wan = "Wan", ltx = "LTX", hunyuan = "HunyuanVideo"
     case h3 = "MiniMax H3", unknown = "Unknown"
 
@@ -23,7 +26,19 @@ public enum MediaFamily: String, Codable, Sendable, CaseIterable {
         if key.contains("minimaxh3") { return .h3 }
         if lower.range(of: #"\bwan(?:[.\d_-]|video|pipeline|transformer|\b)"#, options: .regularExpression) != nil { return .wan }
         if lower.range(of: #"\bltx(?:[.\d_-]|video|pipeline|v[.\d_-]|\b)"#, options: .regularExpression) != nil { return .ltx }
-        if lower.range(of: #"\bflux(?:[.\d_-]|pipeline|transformer|\b)"#, options: .regularExpression) != nil { return .flux }
+        if lower.range(of: #"\bflux(?:[.\d_-]|pipeline|transformer|\b)"#, options: .regularExpression) != nil
+            || key.contains("kreadev") || key.contains("devkrea") { return .flux }
+        if key.contains("krea2") || lower.range(of: #"\bkrea[-_.]?2\b"#, options: .regularExpression) != nil { return .krea2 }
+        if key.contains("ideogram") { return .ideogram }
+        if key.contains("mossimage") { return .moss }
+        if lower.range(of: #"\bfibo(?:2|[-_.]?lite|[-_.]?mflux|[-_.]?edit)\b"#, options: .regularExpression) != nil
+            || key == "fibo" || lower.contains("briaai/fibo") { return .fibo }
+        if key.contains("animaaesthetic") || key.contains("animaturbo") || key.contains("animabase")
+            || lower.contains("circlestone-labs/anima") { return .anima }
+        if key.contains("iris3b") || lower.contains("speridlabs/iris") { return .iris }
+        if key.contains("mingimage") || key.contains("mingdesign") { return .ming }
+        if key.contains("booguimage") || lower.contains("boogu/") { return .boogu }
+        if key.contains("lensturbo") { return .lens }
         if key.contains("sdxl") || key.contains("stablediffusionxl") { return .sdxl }
         if key.contains("stablediffusion3") || lower.range(of: #"\bsd3(?:[.\d_-]|\b)"#, options: .regularExpression) != nil { return .sd3 }
         if key.contains("stablediffusion") { return .stable }
@@ -63,12 +78,23 @@ public struct MediaModelDescriptor: Identifiable, Sendable, Hashable, Codable {
 
     static func command(for base: String?) -> String? {
         guard let base else { return nil }
+        if base.hasPrefix("flux3") { return "mflux-generate-flux3" }
+        if base.hasPrefix("flux2") { return "mflux-generate-flux2" }
+        if base.hasPrefix("krea-2") { return "mflux-generate-krea2" }
+        if base.hasPrefix("ideogram") { return "mflux-generate-ideogram4" }
         if base.hasPrefix("qwen-image-2.1") { return "mflux-generate-qwen-2.1" }
         if base == "qwen-image" { return "mflux-generate-qwen" }
         if base.hasPrefix("z-image") { return "mflux-generate-" + base }
-        if base.hasPrefix("flux2") { return "mflux-generate-flux2" }
         if base == "ernie-image-turbo" { return "mflux-generate-ernie-image-turbo" }
         if base == "ernie-image" { return "mflux-generate-ernie-image" }
+        if base.hasPrefix("moss-image") { return "mflux-generate-moss-image" }
+        if base.hasPrefix("fibo2") { return "mflux-generate-fibo2" }
+        if base.hasPrefix("fibo") { return "mflux-generate-fibo" }
+        if base.hasPrefix("anima") { return "mflux-generate-anima" }
+        if base.hasPrefix("iris") { return "mflux-generate-iris" }
+        if base.hasPrefix("ming") { return "mflux-generate-ming" }
+        if base.hasPrefix("boogu") { return "mflux-generate-boogu" }
+        if base.hasPrefix("lens") { return "mflux-generate-lens" }
         return "mflux-generate"
     }
 }
@@ -328,11 +354,13 @@ public struct MediaModelScanner: Sendable {
         let config = single ? [:] : json(url.appending(path: "config.json"))
         let mfluxModel = single ? [:] : json(url.appending(path: "mflux_model.json"))
         let mfluxConfig = single ? [:] : json(url.appending(path: "mflux_model_config.json"))
+        let manifest = single ? [:] : json(url.appending(path: "manifest.json"))
         let transformerConfig = single ? [:] : json(url.appending(path: "transformer/config.json"))
         let metadata = [
             index["_class_name"], config["_class_name"], config["model_type"], config["architectures"],
             mfluxModel["base_model"], mfluxModel["model_name"],
             mfluxConfig["base_model"], mfluxConfig["model_name"],
+            manifest["base_model"], manifest["model_name"],
             transformerConfig["_class_name"], transformerConfig["model_type"]
         ].compactMap { $0.map { String(describing: $0) } }.joined(separator: " ")
         var family = MediaFamily.identify(metadata)
@@ -342,7 +370,10 @@ public struct MediaModelScanner: Sendable {
         let items = single ? [url] : files(url)
         let lower = name.lowercased()
         let metaLower = metadata.lowercased()
-        let isFlux2 = lower.contains("flux2") || lower.contains("flux.2") || metaLower.contains("flux2") || metaLower.contains("flux.2")
+        let isFlux3 = lower.contains("flux3") || lower.contains("flux-3") || lower.contains("flux.3")
+            || metaLower.contains("flux3") || metaLower.contains("flux-3")
+        let isFlux2 = !isFlux3 && (lower.contains("flux2") || lower.contains("flux-2") || lower.contains("flux.2")
+            || metaLower.contains("flux2") || metaLower.contains("flux.2"))
         var missing = [String](), components = [String](), weights = [URL]()
         func bytes(_ file: URL) -> UInt64 {
             guard let values = try? file.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
@@ -363,42 +394,98 @@ public struct MediaModelScanner: Sendable {
         }
         let pipeline = !single && (!index.isEmpty || items.contains { ["transformer","unet","vae","text_encoder"].contains($0.lastPathComponent) })
         if pipeline {
-            let network = index["unet"] != nil || items.contains { $0.lastPathComponent == "unet" } ? "unet" : "transformer"
+            let hasUnetDir = index["unet"] != nil || items.contains { $0.lastPathComponent == "unet" }
+            let hasTransformerDir = items.contains { $0.lastPathComponent == "transformer" }
+            let hasRootSafetensors = items.contains { $0.pathExtension.lowercased() == "safetensors" && bytes($0) > 0 }
+            // Krea-2 MFLUX checkpoints store sharded transformer weights at the model root alongside text_encoder/tokenizer/vae.
+            let networkAtRoot = !hasUnetDir && !hasTransformerDir && hasRootSafetensors
+            let network = hasUnetDir ? "unet" : "transformer"
             var parts = [network, "vae", "text_encoder"]
-            if [.sdxl, .sd3].contains(family) || (family == .flux && !isFlux2) { parts.append("text_encoder_2") }
+            if [.sdxl, .sd3].contains(family) || (family == .flux && !isFlux2 && !isFlux3) { parts.append("text_encoder_2") }
+            if items.contains(where: { $0.lastPathComponent == "unconditional_transformer" }) {
+                parts.append("unconditional_transformer")
+            }
             for part in ["text_encoder_2", "text_encoder_3", "image_encoder"] where index[part] is [String] && !parts.contains(part) {
                 parts.append(part)
             }
-            for part in parts { check(part, in: files(url.appending(path: part))) }
+            for part in parts {
+                if part == network && networkAtRoot {
+                    check(part, in: items)
+                } else {
+                    check(part, in: files(url.appending(path: part)))
+                }
+            }
+            let tokenizerFiles: Set<String> = ["tokenizer.json", "vocab.json", "spiece.model", "tokenizer.model"]
+            func hasTokenizerFiles(in dir: URL) -> Bool {
+                files(dir).contains { tokenizerFiles.contains($0.lastPathComponent) && bytes($0) > 0 }
+            }
             let hasProcessorDir = items.contains { $0.lastPathComponent == "processor" }
-            var tokens = (index["processor"] != nil || hasProcessorDir) ? ["processor"] : ["tokenizer"]
+            let hasTokenizerDir = items.contains { $0.lastPathComponent == "tokenizer" }
+            // FLUX 3 Image Klein packages tokenizer.json directly inside text_encoder/ with no separate tokenizer/ directory.
+            let embeddedTextEncoderTokenizer = !hasProcessorDir && !hasTokenizerDir
+                && hasTokenizerFiles(in: url.appending(path: "text_encoder"))
+            var tokens: [String]
+            if index["processor"] != nil || hasProcessorDir {
+                tokens = ["processor"]
+            } else if embeddedTextEncoderTokenizer {
+                tokens = ["text_encoder"]
+            } else {
+                tokens = ["tokenizer"]
+            }
             if parts.contains("text_encoder_2") { tokens.append("tokenizer_2") }
             for part in tokens {
-                components.append(part)
-                if !files(url.appending(path: part)).contains(where: {
-                    ["tokenizer.json", "vocab.json", "spiece.model", "tokenizer.model"].contains($0.lastPathComponent) && bytes($0) > 0
-                }) { missing.append(part) }
+                if !components.contains(part) { components.append(part) }
+                if !hasTokenizerFiles(in: url.appending(path: part)) { missing.append(part) }
             }
         } else {
             check("weights", in: items)
-            if [.qwen, .flux, .zImage, .ernie].contains(family) || video {
+            if [.qwen, .flux, .zImage, .ernie, .krea2, .ideogram, .moss, .fibo, .anima, .iris, .ming, .boogu, .lens].contains(family) || video {
                 components += ["text encoder", "VAE"]
                 missing += ["text encoder", "VAE"]
             }
         }
         let turbo = lower.contains("turbo") || metaLower.contains("turbo")
-        let base: String? = switch family {
-        case .zImage: turbo ? "z-image-turbo" : "z-image"
-        case .qwen where lower.contains("edit"): nil
-        case .qwen where lower.contains("2.1") || lower.contains("2-1") || metadata.contains("QwenImage21") || metaLower.contains("qwen-image-2.1"):
-            turbo ? "qwen-image-2.1-turbo" : "qwen-image-2.1"
-        case .qwen: "qwen-image"
-        case .flux where isFlux2:
-            (lower.contains("9b") || metaLower.contains("9b")) ? "flux2-klein-9b" : "flux2-klein-4b"
-        case .flux where lower.contains("schnell"): "schnell"
-        case .flux where lower.contains("dev") && !lower.contains("flux2") && !lower.contains("flux3"): "dev"
-        case .ernie: turbo ? "ernie-image-turbo" : "ernie-image"
-        default: nil
+        let nonText2ImgUtility = lower.range(
+            of: #"(?:^|[-_./\s])(edit|controlnet|upscaler?|kontext|catvton|in-context|fill|depth|redux|rmbg|seedvr2?)(?:$|[-_./\s\d])"#,
+            options: .regularExpression
+        ) != nil
+        let base: String? = if nonText2ImgUtility { nil } else {
+            switch family {
+            case .zImage: turbo ? "z-image-turbo" : "z-image"
+            case .qwen where lower.contains("2.1") || lower.contains("2-1") || metadata.contains("QwenImage21") || metaLower.contains("qwen-image-2.1"):
+                turbo ? "qwen-image-2.1-turbo" : "qwen-image-2.1"
+            case .qwen: "qwen-image"
+            case .flux where isFlux3:
+                (lower.contains("base") || metaLower.contains("klein-base")) ? "flux3-image-klein-base" : "flux3-image-klein"
+            case .flux where isFlux2:
+                if lower.contains("-kv") || lower.contains("_kv") || metaLower.contains("9b-kv") {
+                    "flux2-klein-9b-kv"
+                } else if lower.contains("base") || metaLower.contains("klein-base") {
+                    (lower.contains("9b") || metaLower.contains("9b")) ? "flux2-klein-base-9b" : "flux2-klein-base-4b"
+                } else {
+                    (lower.contains("9b") || metaLower.contains("9b")) ? "flux2-klein-9b" : "flux2-klein-4b"
+                }
+            case .flux where lower.contains("krea") || metaLower.contains("krea-dev"): "krea-dev"
+            case .flux where lower.contains("schnell"): "schnell"
+            case .flux where lower.contains("dev"): "dev"
+            case .ernie: turbo ? "ernie-image-turbo" : "ernie-image"
+            case .krea2: (lower.contains("raw") || metaLower.contains("krea-2-raw")) ? "krea-2-raw" : "krea-2"
+            case .ideogram: "ideogram-4-fp8"
+            case .moss: (lower.contains("base") || metaLower.contains("moss-image-base")) ? "moss-image-base" : "moss-image-sft"
+            case .fibo:
+                if lower.contains("fibo2") || lower.contains("fibo-2") || metaLower.contains("fibo2") { "fibo2" }
+                else if lower.contains("lite") || metaLower.contains("fibo-lite") { "fibo-lite" }
+                else { "fibo" }
+            case .anima:
+                if turbo { "anima-turbo" }
+                else if lower.contains("base") || metaLower.contains("anima-base") { "anima-base" }
+                else { "anima-aesthetic" }
+            case .iris: (lower.contains("base") || metaLower.contains("iris-3b-base")) ? "iris-3b-base" : "iris-3b"
+            case .ming: "ming-image-design"
+            case .boogu: "boogu-image-turbo"
+            case .lens: "lens-turbo"
+            default: nil
+            }
         }
         let total = weights.reduce(UInt64(0)) { $0 + bytes($1) }
         let estimate = total + total / 3 + (video ? 6 : 3) * 1_073_741_824
