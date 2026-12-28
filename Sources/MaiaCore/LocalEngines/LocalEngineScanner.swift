@@ -197,6 +197,36 @@ public actor LocalEngineScanner {
         return await scanEngines(managedEngineIDs: managedEngineIDs, runningProcesses: runningProcesses)
     }
 
+    /// Lightweight live HTTP refresh of engine runtime status & loaded-model memory without
+    /// spawning `--version` CLI subprocesses or touching disk/external volumes.
+    public func refreshLiveEngines(
+        existing: [EngineStatus],
+        managedEngineIDs: Set<EngineID> = []
+    ) async -> [EngineStatus] {
+        let runningProcesses = await Self.captureRunningProcessLines()
+        return await withTaskGroup(of: (Int, EngineStatus).self) { group in
+            for (idx, current) in existing.enumerated() {
+                let managed = managedEngineIDs.contains(current.id)
+                group.addTask {
+                    let refreshed = await self.probeEngine(
+                        current.descriptor,
+                        isManaged: managed,
+                        runningProcesses: runningProcesses,
+                        cachedInstalled: current.isInstalled,
+                        cachedBinaryPath: current.resolvedBinaryPath,
+                        cachedVersion: current.installedVersion
+                    )
+                    return (idx, refreshed)
+                }
+            }
+            var ordered = Array<EngineStatus?>(repeating: nil, count: existing.count)
+            for await (idx, status) in group {
+                ordered[idx] = status
+            }
+            return ordered.compactMap { $0 }
+        }
+    }
+
     /// Scans a single engine descriptor for installation, version, and live HTTP status.
     public func scanEngine(
         _ descriptor: EngineDescriptor,
@@ -535,12 +565,22 @@ public actor LocalEngineScanner {
     private func probeEngine(
         _ descriptor: EngineDescriptor,
         isManaged: Bool,
-        runningProcesses: [String]
+        runningProcesses: [String],
+        cachedInstalled: Bool? = nil,
+        cachedBinaryPath: String? = nil,
+        cachedVersion: String? = nil
     ) async -> EngineStatus {
         let fm = FileManager.default
-        let resolvedBinary = resolveBinaryPath(for: descriptor, fileManager: fm)
-        let appInstalled = descriptor.appBundlePath.map { fm.fileExists(atPath: $0) } ?? false
-        let isInstalled = resolvedBinary != nil || appInstalled
+        let resolvedBinary: String?
+        let isInstalled: Bool
+        if let cachedInstalled {
+            resolvedBinary = cachedBinaryPath
+            isInstalled = cachedInstalled
+        } else {
+            resolvedBinary = resolveBinaryPath(for: descriptor, fileManager: fm)
+            let appInstalled = descriptor.appBundlePath.map { fm.fileExists(atPath: $0) } ?? false
+            isInstalled = resolvedBinary != nil || appInstalled
+        }
 
         let headers = Self.authHeaders(for: descriptor.id, homeDirectory: homeDirectory)
         let omlxAuth = descriptor.id == .omlx ? Self.readOMLXAuthInfo(homeDirectory: homeDirectory) : nil
@@ -572,12 +612,12 @@ public actor LocalEngineScanner {
             }
         }
 
-        // Resolve local version (app bundle Info.plist -> live probe version -> binary `--version`).
-        var version = readAppBundleVersion(appBundlePath: descriptor.appBundlePath)
+        // Resolve local version (cached -> app bundle Info.plist -> live probe version -> binary `--version`).
+        var version = cachedVersion ?? readAppBundleVersion(appBundlePath: descriptor.appBundlePath)
         if version == nil {
             version = probeResult?.reportedVersion
         }
-        if version == nil, let binary = resolvedBinary {
+        if version == nil && cachedInstalled == nil, let binary = resolvedBinary {
             version = await Self.probeBinaryVersion(binary: binary, arguments: descriptor.versionArguments)
         }
 
@@ -601,6 +641,8 @@ public actor LocalEngineScanner {
             requiresAuth: (probeResult?.requiresAuth == true) || requiresAuthDefault,
             hasResolvedAuthToken: hasAuthToken,
             loadedModelIDs: probeResult?.loadedModels ?? [],
+            loadingModelIDs: probeResult?.loadingModels ?? [],
+            loadedModelMemoryBytes: probeResult?.loadedModelMemoryBytes ?? [:],
             availableModelIDs: probeResult?.availableModels ?? [],
             modelContextLengths: probeResult?.modelContextLengths ?? [:],
             metrics: probeResult?.metrics,
@@ -667,6 +709,8 @@ public actor LocalEngineScanner {
         let port: Int
         let reportedVersion: String?
         let loadedModels: [String]
+        let loadingModels: [String]
+        let loadedModelMemoryBytes: [String: Int64]
         let availableModels: [String]
         let modelContextLengths: [String: Int]
         let metrics: EngineMetricsSnapshot?
@@ -707,6 +751,8 @@ public actor LocalEngineScanner {
         }
 
         var loadedModels: [String] = []
+        var loadingModels: [String] = []
+        var loadedModelMemoryBytes: [String: Int64] = [:]
         var availableModels: [String] = []
         var modelContextLengths: [String: Int] = [:]
         var metrics: EngineMetricsSnapshot?
@@ -716,13 +762,20 @@ public actor LocalEngineScanner {
 
         switch descriptor.id {
         case .omlx:
+            if let pool = healthJSON?["engine_pool"] as? [String: Any] {
+                let used = Self.int64Value(pool["current_model_memory"])
+                let ceiling = Self.int64Value(pool["final_ceiling"])
+                if used != nil || ceiling != nil {
+                    metrics = EngineMetricsSnapshot(memoryUsedBytes: used, memoryCeilingBytes: ceiling)
+                }
+            }
             if let statusObj = await fetchJSON(url: URL(string: "http://127.0.0.1:\(port)/api/status")!, headers: headers) {
                 reportedVersion = (statusObj["version"] as? String) ?? reportedVersion
                 metrics = EngineMetricsSnapshot(
                     avgGenerationTPS: statusObj["avg_generation_tps"] as? Double,
                     avgPrefillTPS: statusObj["avg_prefill_tps"] as? Double,
-                    memoryUsedBytes: (statusObj["model_memory_used"] as? NSNumber)?.int64Value,
-                    memoryCeilingBytes: (statusObj["model_memory_max"] as? NSNumber)?.int64Value,
+                    memoryUsedBytes: (statusObj["model_memory_used"] as? NSNumber)?.int64Value ?? metrics?.memoryUsedBytes,
+                    memoryCeilingBytes: (statusObj["model_memory_max"] as? NSNumber)?.int64Value ?? metrics?.memoryCeilingBytes,
                     activeRequests: statusObj["active_requests"] as? Int,
                     cacheEfficiency: statusObj["cache_efficiency"] as? Double,
                     uptimeSeconds: statusObj["uptime_seconds"] as? Double
@@ -735,13 +788,22 @@ public actor LocalEngineScanner {
                let items = modelsStatus["models"] as? [[String: Any]] {
                 availableModels = items.compactMap { $0["id"] as? String }
                 let loadedFromStatus = items.compactMap { ($0["loaded"] as? Bool == true) ? ($0["id"] as? String) : nil }
-                if !loadedFromStatus.isEmpty {
+                if !loadedFromStatus.isEmpty || loadedModels.isEmpty {
                     loadedModels = loadedFromStatus
                 }
+                loadingModels = items.compactMap { ($0["is_loading"] as? Bool == true) ? ($0["id"] as? String) : nil }
                 for item in items {
-                    if let id = item["id"] as? String,
-                       let ctx = Self.extractLoadedContextLength(from: item) {
+                    guard let id = item["id"] as? String else { continue }
+                    if let ctx = Self.extractLoadedContextLength(from: item) {
                         modelContextLengths[id] = ctx
+                    }
+                    if (item["loaded"] as? Bool == true) || (item["is_loading"] as? Bool == true) {
+                        if let bytes = Self.int64Value(item["actual_size"])
+                            ?? Self.int64Value(item["resident_estimated_size"])
+                            ?? Self.int64Value(item["estimated_size"]),
+                           bytes > 0 {
+                            loadedModelMemoryBytes[id] = bytes
+                        }
                     }
                 }
             }
@@ -771,9 +833,13 @@ public actor LocalEngineScanner {
                     metrics = EngineMetricsSnapshot(memoryUsedBytes: totalVRAM)
                 }
                 for item in running {
-                    if let name = item["name"] as? String ?? item["model"] as? String,
-                       let ctx = Self.extractLoadedContextLength(from: item) {
-                        modelContextLengths[name] = ctx
+                    if let name = item["name"] as? String ?? item["model"] as? String {
+                        if let ctx = Self.extractLoadedContextLength(from: item) {
+                            modelContextLengths[name] = ctx
+                        }
+                        if let mem = Self.int64Value(item["size_vram"]) ?? Self.int64Value(item["size"]), mem > 0 {
+                            loadedModelMemoryBytes[name] = mem
+                        }
                     }
                 }
                 for name in loadedModels.prefix(2) where modelContextLengths[name] == nil {
@@ -844,6 +910,8 @@ public actor LocalEngineScanner {
             port: port,
             reportedVersion: reportedVersion,
             loadedModels: loadedModels,
+            loadingModels: loadingModels,
+            loadedModelMemoryBytes: loadedModelMemoryBytes,
             availableModels: availableModels,
             modelContextLengths: modelContextLengths,
             metrics: metrics,

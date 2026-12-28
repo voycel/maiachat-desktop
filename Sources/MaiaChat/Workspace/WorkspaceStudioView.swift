@@ -33,6 +33,8 @@ struct WorkspaceStudioView: View {
     @ViewState private var showHuggingFaceDownloader = false
     @ViewState private var showFallbackPickerFromBanner = false
     @ViewState private var showAppearancePopover = false
+    @ViewState private var showTopMemoryPopover = false
+    @ViewState private var showComposerMemoryPopover = false
     @ViewState private var selectedComputerID: String?
     @ViewState private var dismissedArchonOfferSessionIDs: Set<String> = []
     @ViewState private var dragStartInspectorWidth: Double?
@@ -384,15 +386,25 @@ struct WorkspaceStudioView: View {
                 .help("Compact earlier session turns into a structured rolling checkpoint (or type /compact in the composer)")
             }
 
-            TelemetryHUDView(
-                telemetry: shouldShowLiveContextPill ? nil : store.liveTelemetry,
-                memory: engineStore.memory,
-                isStreaming: store.isRunning,
-                compact: shouldShowLiveContextPill,
-                broadcastMode: app.broadcastCleanMode
-            )
+            Button {
+                showTopMemoryPopover.toggle()
+            } label: {
+                TelemetryHUDView(
+                    telemetry: shouldShowLiveContextPill ? nil : store.liveTelemetry,
+                    memory: engineStore.memory,
+                    isStreaming: store.isRunning,
+                    compact: shouldShowLiveContextPill,
+                    broadcastMode: app.broadcastCleanMode
+                )
+            }
+            .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
+            .help("Click to inspect memory usage, view loaded models across local engines, and load or eject models")
+            .popover(isPresented: $showTopMemoryPopover, arrowEdge: .bottom) {
+                LoadedModelsPopover(dismiss: { showTopMemoryPopover = false })
+                    .environment(app)
+            }
 
             Menu {
                 Button {
@@ -2990,6 +3002,50 @@ struct WorkspaceStudioView: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .help("Choose Computer Use scope for this session: Off, Browser Only, or Full Desktop (All Open Apps). Protected security apps stay blocked; Panic-Stop ⌃⌥⎋.")
+
+                    let loadedCount = engineStore.totalLoadedLocalModelCount
+                    let freeGB = Double(engineStore.memory.availableMemoryBytes) / 1_073_741_824.0
+                    let lowRAM = freeGB < 16
+                    let tightRAM = freeGB < 32
+                    let memDotColor: Color = lowRAM ? Theme.danger : (tightRAM ? Theme.working : (loadedCount > 0 ? Theme.done : palette.textMuted))
+                    Button {
+                        showComposerMemoryPopover.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            StatusDot(color: memDotColor, size: 6)
+                            Text(
+                                loadedCount > 0
+                                    ? String(format: "Loaded (%d) · %.0f GB free", loadedCount, freeGB)
+                                    : (lowRAM || tightRAM
+                                        ? String(format: "Loaded (0) · %.0f GB free", freeGB)
+                                        : "Loaded Models")
+                            )
+                            .font(store.uiFont(11, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(lowRAM ? Theme.danger : (loadedCount > 0 ? palette.textPrimary : palette.textSecondary))
+                            .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(palette.textMuted)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            lowRAM ? Theme.danger.opacity(0.10) : palette.raisedBackground,
+                            in: RoundedRectangle(cornerRadius: Theme.tagRadius)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.tagRadius)
+                                .strokeBorder(lowRAM ? Theme.danger.opacity(0.4) : palette.hairlineStrong, lineWidth: 0.75)
+                        )
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.plain)
+                    .help("View all loaded local models, see which engine holds RAM, and load or eject models")
+                    .popover(isPresented: $showComposerMemoryPopover, arrowEdge: .top) {
+                        LoadedModelsPopover(dismiss: { showComposerMemoryPopover = false })
+                            .environment(app)
+                    }
                 }
 
                 if isCloud, let project = store.activeCloudProject {

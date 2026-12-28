@@ -404,11 +404,16 @@ import UniformTypeIdentifiers
                     .filter { $0.path.hasPrefix("/Volumes/") && $0.resolvingSymlinksInPath().path != "/" }
                     .sorted { $0.path < $1.path }
                 let aiModelsBase = LocalEngineScanner.defaultAIModelsDirectory(homeDirectory: home)
-                let legacyMediaRoots = [
-                    aiModelsBase.appending(path: "images"),
-                    aiModelsBase.appending(path: "video"),
-                ].filter { fm.fileExists(atPath: $0.path) }
-                let roots = standard + legacyMediaRoots + extra + volumes.filter { enabled.contains($0.path) }
+                let rawStandardAndLegacy = MediaModelScanner.filterUnenabledExternalSymlinkRoots(
+                    standard + [
+                        aiModelsBase.appending(path: "images"),
+                        aiModelsBase.appending(path: "video"),
+                    ],
+                    enabledVolumes: enabled,
+                    fileManager: fm
+                )
+                let safeStandardRoots = rawStandardAndLegacy.filter { fm.fileExists(atPath: $0.path) }
+                let roots = safeStandardRoots + extra + volumes.filter { enabled.contains($0.path) }
                 let scanner = MediaModelScanner(roots: roots, commands: commands,
                                                 available: UnifiedMemoryCoordinator.budget(MacMemoryTelemetry.sample()))
                 var found = picked == nil ? scanner.scan() : []

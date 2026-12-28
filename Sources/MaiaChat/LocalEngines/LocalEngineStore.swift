@@ -20,6 +20,24 @@ struct EngineActionLog: Identifiable {
     var finishedSuccessfully: Bool?
 }
 
+/// A single loaded or loading local model across any running engine, with live RAM footprint & origin.
+struct LoadedLocalModelItem: Identifiable, Hashable {
+    var id: String { "\(engine.id.rawValue)::\(modelID)" }
+    let engine: EngineStatus
+    let modelID: String
+    let memoryBytes: Int64?
+    let isLoading: Bool
+
+    var formattedMemory: String? {
+        guard let memoryBytes, memoryBytes > 0 else { return nil }
+        return MacMemoryTelemetry.formatBytesGB(UInt64(memoryBytes))
+    }
+
+    var originLabel: String {
+        engine.isManagedProcess ? "Started by MaiaChat" : "Running on Mac"
+    }
+}
+
 /// Main-actor observable store wrapping `LocalEngineScanner`, `EngineUpdateChecker`,
 /// `LocalEngineController`, and `MacMemoryTelemetry` for all 13 Apple Silicon engines.
 @Observable @MainActor
@@ -35,6 +53,7 @@ final class LocalEngineStore {
     private(set) var unloadingModelKeys: Set<String> = []
     private(set) var loadingModelKeys: Set<String> = []
     private(set) var isScanning = false
+    private(set) var isRefreshingLiveEngines = false
     private(set) var isScanningExternalVolume = false
     private(set) var didScanExternalVolume = false
     private(set) var isCheckingUpdates = false
@@ -79,6 +98,60 @@ final class LocalEngineStore {
 
     var totalLoadedLocalModelCount: Int {
         liveEngines.reduce(0) { $0 + $1.loadedModelIDs.count }
+    }
+
+    var loadedLocalModels: [LoadedLocalModelItem] {
+        var items: [LoadedLocalModelItem] = []
+        var seen = Set<String>()
+        for engine in liveEngines {
+            let diskSizeLookup: (String) -> Int64? = { modelID in
+                let matched = self.models.first(where: {
+                    $0.id.caseInsensitiveCompare(modelID) == .orderedSame
+                        || $0.name.caseInsensitiveCompare(modelID) == .orderedSame
+                })
+                guard let size = matched?.sizeBytes, size > 0 else { return nil }
+                return size
+            }
+            for modelID in engine.loadedModelIDs {
+                let key = "\(engine.id.rawValue)::\(modelID.lowercased())"
+                guard seen.insert(key).inserted else { continue }
+                let bytes = engine.loadedMemoryBytes(for: modelID) ?? diskSizeLookup(modelID)
+                items.append(LoadedLocalModelItem(
+                    engine: engine,
+                    modelID: modelID,
+                    memoryBytes: bytes,
+                    isLoading: false
+                ))
+            }
+            for modelID in engine.loadingModelIDs {
+                let key = "\(engine.id.rawValue)::\(modelID.lowercased())"
+                guard seen.insert(key).inserted else { continue }
+                let bytes = engine.loadedMemoryBytes(for: modelID) ?? diskSizeLookup(modelID)
+                items.append(LoadedLocalModelItem(
+                    engine: engine,
+                    modelID: modelID,
+                    memoryBytes: bytes,
+                    isLoading: true
+                ))
+            }
+        }
+        return items.sorted { lhs, rhs in
+            let lBytes = lhs.memoryBytes ?? 0
+            let rBytes = rhs.memoryBytes ?? 0
+            if lBytes != rBytes { return lBytes > rBytes }
+            return lhs.modelID.localizedCaseInsensitiveCompare(rhs.modelID) == .orderedAscending
+        }
+    }
+
+    /// Total resident model memory explicitly reported by live local engines (e.g. oMLX pool + Ollama VRAM).
+    var reportedEngineModelMemoryBytes: Int64 {
+        liveEngines.reduce(Int64(0)) { sum, engine in
+            if let poolUsed = engine.metrics?.memoryUsedBytes, poolUsed > 0 {
+                return sum + poolUsed
+            }
+            let perModel = engine.loadedModelMemoryBytes.values.reduce(Int64(0), +)
+            return sum + perModel
+        }
     }
 
     private static func modelActionKey(_ modelID: String, on engineID: EngineID) -> String {
@@ -160,12 +233,32 @@ final class LocalEngineStore {
         }
         monitorTask?.cancel()
         monitorTask = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled, let self else { return }
                 self.memory = MacMemoryTelemetry.sample()
+                tick += 1
+                // Every ~12s refresh live engine loaded-model state via fast loopback HTTP
+                // (zero disk scan, zero /Volumes access) so on-demand or external loads stay synced.
+                if tick % 4 == 0 && !self.isScanning && self.busyEngineIDs.isEmpty {
+                    await self.refreshLiveEngines()
+                }
             }
         }
+    }
+
+    /// Fast loopback-only refresh of running engines, loaded models, and per-model memory bytes
+    /// (no disk scan, no `--version` CLI spawns, never touches external drives).
+    func refreshLiveEngines() async {
+        guard !isScanning && !isRefreshingLiveEngines else { return }
+        isRefreshingLiveEngines = true
+        defer { isRefreshingLiveEngines = false }
+        let managed = await controller.managedEngineIDs()
+        let refreshed = await scanner.refreshLiveEngines(existing: engines, managedEngineIDs: managed)
+        engines = refreshed
+        models = LocalEngineScanner.mergeModels(diskModels: models, liveEngines: refreshed)
+        memory = MacMemoryTelemetry.sample()
     }
 
     /// Progressive two-stage scan:

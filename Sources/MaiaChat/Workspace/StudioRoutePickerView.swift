@@ -114,6 +114,7 @@ struct StudioRoutePickerPopover: View {
         }
         .frame(width: 470, height: 480)
         .onAppear {
+            Task { await engineStore.refreshLiveEngines() }
             if !didInitCategory {
                 didInitCategory = true
                 if studioStore.executionTarget == .maiaCloud {

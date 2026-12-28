@@ -116,6 +116,46 @@ public struct MediaModelScanner: Sendable {
                 base.appending(path: "hf-cache/hub"), home.appending(path: ".cache/huggingface/hub")]
     }
 
+    /// Pure `readlink` inspection: if `url` is a symlink targeting `/Volumes/<VolumeName>/...`,
+    /// returns `"/Volumes/<VolumeName>"` without calling `stat`/`open` on the external drive
+    /// (preventing unexpected macOS Removable Volume TCC prompts when external drives are disabled).
+    public static func externalVolumeRoot(
+        forSymlinkAt url: URL,
+        fileManager: FileManager = .default
+    ) -> String? {
+        guard let rawDest = try? fileManager.destinationOfSymbolicLink(atPath: url.path) else {
+            return nil
+        }
+        let targetPath: String
+        if rawDest.hasPrefix("/") {
+            targetPath = URL(fileURLWithPath: rawDest).standardizedFileURL.path
+        } else {
+            targetPath = URL(fileURLWithPath: rawDest, relativeTo: url.deletingLastPathComponent()).standardizedFileURL.path
+        }
+        guard targetPath.hasPrefix("/Volumes/") else { return nil }
+        let remainder = targetPath.dropFirst("/Volumes/".count)
+        guard let volumeName = remainder.split(separator: "/").first, !volumeName.isEmpty else {
+            return nil
+        }
+        return "/Volumes/\(volumeName)"
+    }
+
+    /// Excludes any root directory whose symlink points onto an external `/Volumes/<Name>` drive
+    /// unless that exact volume is explicitly opted-in via `enabledVolumes`.
+    public static func filterUnenabledExternalSymlinkRoots(
+        _ roots: [URL],
+        enabledVolumes: [String],
+        fileManager: FileManager = .default
+    ) -> [URL] {
+        let enabledSet = Set(enabledVolumes.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+        return roots.filter { root in
+            guard let volumeRoot = externalVolumeRoot(forSymlinkAt: root, fileManager: fileManager) else {
+                return true
+            }
+            return enabledSet.contains(volumeRoot)
+        }
+    }
+
     /// Resolves the exact safe local model folder/file to move to Trash for a discovered `MediaModelDescriptor`.
     /// Strictly scoped to direct model entries inside MaiaChat's local media folders (`~/AI-Models/media/{images,video}`,
     /// legacy `~/AI-Models/{images,video}`) or top-level Hugging Face repo folders (`models--*` under `hf-cache/hub`

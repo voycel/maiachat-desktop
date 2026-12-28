@@ -4,6 +4,19 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.11] - 2026-12-28 (Build 27)
+
+### Added
+- **Single-Place "Memory & Loaded Models" Popover (`LoadedModelsPopover`, `WorkspaceStudioView`, `ChatView`, `SidebarView`):**
+  - Added a clickable **Loaded (N) · X GB free** pill in the Code Studio / Chat composer bar right beside **Computer Use**, made the top-right UMA memory HUD clickable in both Code Studio and Chat, and made the bottom-left sidebar UMA readout clickable from anywhere in the app.
+  - Shows a live proportional Apple Silicon UMA memory bar, every model currently loaded or loading across all live local engines (with exact per-model RAM size, engine name/port, origin such as `Started by MaiaChat` vs `Running on Mac`, and `Idle` vs active request count), 1-click **Eject** / **Eject All**, and a **Quick Load** section for running multi-model engines.
+
+### Fixed
+- **Real-Time Loaded-Model Sync Across Local Engines (`EngineDescriptor`, `LocalEngineScanner`, `LocalEngineStore`, `StudioRoutePickerView`, `WorkspaceStudioStore`):**
+  - Added lightweight loopback-only `refreshLiveEngines()` (zero disk I/O, zero CLI spawns, ~20ms) that tracks per-model `actual_size` / `size_vram` and `is_loading` status from oMLX and Ollama, polling every ~12s in background monitoring, immediately when opening the Model Picker or Memory & Loaded Models popover, and immediately after local runs finish — fixing stale `0 loaded` states after on-demand engine model loads.
+- **Eliminated Unexpected External USB Drive Prompts During Background Scans (`MediaModelScanner`, `MediaStudioStore`):**
+  - Added pure `readlink` detection (`externalVolumeRoot(forSymlinkAt:)` / `filterUnenabledExternalSymlinkRoots`) so symlinks inside `~/AI-Models/` targeting `/Volumes/<Drive>/...` (such as `~/AI-Models/media/video`) are never dereferenced during Media Studio or Code Studio tool scans unless that external drive is explicitly enabled.
+
 ## [2.3.10] - 2026-12-28 (Build 26)
 
 ### Added

@@ -714,4 +714,64 @@ struct MediaDownloadAndScanRegressionTests {
         #expect(queue.assets.isEmpty)
         #expect(queue.jobs.isEmpty)
     }
+
+    @Test func mediaScannerSkipsUnenabledExternalVolumeSymlinkRootsWithoutTouchingVolumes() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "media-ext-symlink-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appending(path: "images"), withIntermediateDirectories: true)
+
+        let localImages = root.appending(path: "images")
+        let externalVideoLink = root.appending(path: "video")
+        try FileManager.default.createSymbolicLink(
+            atPath: externalVideoLink.path,
+            withDestinationPath: "/Volumes/M2 HDD/LLM Models/video"
+        )
+
+        #expect(MediaModelScanner.externalVolumeRoot(forSymlinkAt: localImages) == nil)
+        #expect(MediaModelScanner.externalVolumeRoot(forSymlinkAt: externalVideoLink) == "/Volumes/M2 HDD")
+
+        // When external drives are disabled, the symlink pointing into /Volumes/M2 HDD is filtered out
+        let filteredDisabled = MediaModelScanner.filterUnenabledExternalSymlinkRoots(
+            [localImages, externalVideoLink],
+            enabledVolumes: []
+        )
+        #expect(filteredDisabled == [localImages])
+
+        // When /Volumes/M2 HDD is explicitly enabled, it is preserved
+        let filteredEnabled = MediaModelScanner.filterUnenabledExternalSymlinkRoots(
+            [localImages, externalVideoLink],
+            enabledVolumes: ["/Volumes/M2 HDD"]
+        )
+        #expect(filteredEnabled == [localImages, externalVideoLink])
+    }
+
+    @Test func engineStatusStoresLoadedModelMemoryBytesAndDecodesLegacyJSON() throws {
+        let descriptor = EngineDescriptor.descriptor(for: .omlx)
+        let status = EngineStatus(
+            descriptor: descriptor,
+            isInstalled: true,
+            state: .running,
+            activePort: 8000,
+            loadedModelIDs: ["DeepSeek-V4.1-Flash-1214", "Nanbeige4.3-3B-oQ8e"],
+            loadingModelIDs: ["Qwen4-35B"],
+            loadedModelMemoryBytes: [
+                "DeepSeek-V4.1-Flash-1214": 183_171_240_920,
+                "Nanbeige4.3-3B-oQ8e": 4_617_089_843,
+            ]
+        )
+        #expect(status.loadedMemoryBytes(for: "DeepSeek-V4.1-Flash-1214") == 183_171_240_920)
+        #expect(status.loadedMemoryBytes(for: "deepseek-v4.1-flash-1214") == 183_171_240_920)
+        #expect(status.loadedMemoryBytes(for: "unknown") == nil)
+
+        // Round-trip & backward compatibility when loadingModelIDs/loadedModelMemoryBytes are absent
+        let encoded = try JSONEncoder().encode(status)
+        var json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        json.removeValue(forKey: "loadingModelIDs")
+        json.removeValue(forKey: "loadedModelMemoryBytes")
+        let legacyData = try JSONSerialization.data(withJSONObject: json)
+        let decoded = try JSONDecoder().decode(EngineStatus.self, from: legacyData)
+        #expect(decoded.loadedModelIDs == status.loadedModelIDs)
+        #expect(decoded.loadingModelIDs.isEmpty)
+        #expect(decoded.loadedModelMemoryBytes.isEmpty)
+    }
 }

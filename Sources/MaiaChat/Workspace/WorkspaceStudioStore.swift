@@ -3553,6 +3553,9 @@ final class WorkspaceStudioStore {
                 archonSentLast: false
             )
             await self.refreshWorkspace()
+            if activePrimaryTarget.isLocal {
+                Task { await app.engineStore.refreshLiveEngines() }
+            }
         }
         sessionTasks[targetSessionID] = launchedTask
         runTask = launchedTask

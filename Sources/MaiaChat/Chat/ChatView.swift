@@ -13,6 +13,7 @@ struct ChatView: View {
     @ViewState private var justFinished = false
     @ViewState private var showSideChat = false
     @ViewState private var showDockedComputer = false
+    @ViewState private var showMemoryPopover = false
     @ViewState private var sideChatQuote = ""
     @ViewState private var isSelectingMessages = false
     @ViewState private var selectedMessageIDs: Set<String> = []
@@ -375,13 +376,23 @@ struct ChatView: View {
         ToolbarItemGroup {
             ModelPickerButton(selectedModelId: $chat.model)
 
-            TelemetryHUDView(
-                telemetry: app.studioStore.liveTelemetry,
-                memory: app.engineStore.memory,
-                isStreaming: chat.streaming,
-                compact: true,
-                broadcastMode: app.broadcastCleanMode
-            )
+            Button {
+                showMemoryPopover.toggle()
+            } label: {
+                TelemetryHUDView(
+                    telemetry: app.studioStore.liveTelemetry,
+                    memory: app.engineStore.memory,
+                    isStreaming: chat.streaming,
+                    compact: true,
+                    broadcastMode: app.broadcastCleanMode
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Click to inspect memory usage, view loaded models across local engines, and load or eject models")
+            .popover(isPresented: $showMemoryPopover, arrowEdge: .bottom) {
+                LoadedModelsPopover(dismiss: { showMemoryPopover = false })
+                    .environment(app)
+            }
 
             if computer != nil {
                 Button {

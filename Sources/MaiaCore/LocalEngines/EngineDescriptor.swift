@@ -918,6 +918,10 @@ public struct EngineStatus: Identifiable, Hashable, Codable, Sendable {
     public let requiresAuth: Bool
     public let hasResolvedAuthToken: Bool
     public let loadedModelIDs: [String]
+    /// Models currently warming/loading into memory (e.g. oMLX `is_loading: true`).
+    public let loadingModelIDs: [String]
+    /// Per-model resident unified-memory footprint in bytes when reported by the engine (oMLX `actual_size`, Ollama `size_vram`).
+    public let loadedModelMemoryBytes: [String: Int64]
     public let availableModelIDs: [String]
     /// Actual server-loaded context window per model ID (parsed from `/v1/models`, `/v1/models/status`, or Ollama `/api/show`).
     public let modelContextLengths: [String: Int]
@@ -935,6 +939,8 @@ public struct EngineStatus: Identifiable, Hashable, Codable, Sendable {
         requiresAuth: Bool = false,
         hasResolvedAuthToken: Bool = false,
         loadedModelIDs: [String] = [],
+        loadingModelIDs: [String] = [],
+        loadedModelMemoryBytes: [String: Int64] = [:],
         availableModelIDs: [String] = [],
         modelContextLengths: [String: Int] = [:],
         metrics: EngineMetricsSnapshot? = nil,
@@ -950,6 +956,8 @@ public struct EngineStatus: Identifiable, Hashable, Codable, Sendable {
         self.requiresAuth = requiresAuth
         self.hasResolvedAuthToken = hasResolvedAuthToken
         self.loadedModelIDs = loadedModelIDs
+        self.loadingModelIDs = loadingModelIDs
+        self.loadedModelMemoryBytes = loadedModelMemoryBytes
         self.availableModelIDs = availableModelIDs
         self.modelContextLengths = modelContextLengths
         self.metrics = metrics
@@ -967,6 +975,8 @@ public struct EngineStatus: Identifiable, Hashable, Codable, Sendable {
         case requiresAuth
         case hasResolvedAuthToken
         case loadedModelIDs
+        case loadingModelIDs
+        case loadedModelMemoryBytes
         case availableModelIDs
         case modelContextLengths
         case metrics
@@ -985,10 +995,21 @@ public struct EngineStatus: Identifiable, Hashable, Codable, Sendable {
         self.requiresAuth = try c.decodeIfPresent(Bool.self, forKey: .requiresAuth) ?? false
         self.hasResolvedAuthToken = try c.decodeIfPresent(Bool.self, forKey: .hasResolvedAuthToken) ?? false
         self.loadedModelIDs = try c.decodeIfPresent([String].self, forKey: .loadedModelIDs) ?? []
+        self.loadingModelIDs = try c.decodeIfPresent([String].self, forKey: .loadingModelIDs) ?? []
+        self.loadedModelMemoryBytes = try c.decodeIfPresent([String: Int64].self, forKey: .loadedModelMemoryBytes) ?? [:]
         self.availableModelIDs = try c.decodeIfPresent([String].self, forKey: .availableModelIDs) ?? []
         self.modelContextLengths = try c.decodeIfPresent([String: Int].self, forKey: .modelContextLengths) ?? [:]
         self.metrics = try c.decodeIfPresent(EngineMetricsSnapshot.self, forKey: .metrics)
         self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+    }
+
+    public func loadedMemoryBytes(for modelID: String) -> Int64? {
+        if let exact = loadedModelMemoryBytes[modelID], exact > 0 { return exact }
+        if let match = loadedModelMemoryBytes.first(where: { $0.key.caseInsensitiveCompare(modelID) == .orderedSame }),
+           match.value > 0 {
+            return match.value
+        }
+        return nil
     }
 
     public func loadedContextLength(for modelID: String) -> Int? {

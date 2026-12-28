@@ -27,6 +27,7 @@ struct SidebarView: View {
     @ViewState private var showAllIdleSessions = false
     @ViewState private var showAllProjects = false
     @ViewState private var hoveringSettings = false
+    @ViewState private var showMemoryPopover = false
 
     var body: some View {
         List(selection: $selection) {
@@ -1043,19 +1044,32 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             Divider().overlay(Theme.hairline)
             if !app.signedIn {
+                let loadedCount = app.engineStore.totalLoadedLocalModelCount
                 HStack(alignment: .center, spacing: Theme.space2) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            StatusDot(color: app.engineStore.liveCount > 0 ? Theme.done : Theme.accent, size: 6)
-                            Text("Local Studio")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Theme.textPrimary)
+                    Button {
+                        showMemoryPopover.toggle()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                StatusDot(color: app.engineStore.liveCount > 0 ? Theme.done : Theme.accent, size: 6)
+                                Text(loadedCount > 0 ? "Local Studio · \(loadedCount) loaded" : "Local Studio")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Theme.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            Text("\(app.engineStore.memory.compactBadgeText) UMA")
+                                .font(.system(size: 11, weight: .regular, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
                         }
-                        Text("\(app.engineStore.memory.compactBadgeText) UMA")
-                            .font(.system(size: 11, weight: .regular, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Click to inspect memory usage and load or eject local models")
+                    .popover(isPresented: $showMemoryPopover, arrowEdge: .trailing) {
+                        LoadedModelsPopover(dismiss: { showMemoryPopover = false })
+                            .environment(app)
                     }
                     Spacer(minLength: 4)
                     appearanceButton
@@ -1095,23 +1109,39 @@ struct SidebarView: View {
                 .padding(.vertical, 8)
                 .background(Theme.sidebarBackground)
             } else {
+                let loadedCount = app.engineStore.totalLoadedLocalModelCount
                 HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            StatusDot(color: app.engineStore.liveCount > 0 ? Theme.done : Theme.textMuted, size: 6)
-                            Text("\(app.engineStore.memory.compactBadgeText) UMA")
-                                .font(.system(size: 11, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.textSecondary)
-                                .lineLimit(1)
+                    Button {
+                        showMemoryPopover.toggle()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                StatusDot(color: app.engineStore.liveCount > 0 ? Theme.done : Theme.textMuted, size: 6)
+                                Text(
+                                    loadedCount > 0
+                                        ? "\(app.engineStore.memory.compactBadgeText) UMA · \(loadedCount) loaded"
+                                        : "\(app.engineStore.memory.compactBadgeText) UMA"
+                                )
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            if let wallet = app.cloudWallet {
+                                Text(wallet.formattedBalance)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.accentInk)
+                                    .lineLimit(1)
+                            }
                         }
-                        if let wallet = app.cloudWallet {
-                            Text(wallet.formattedBalance)
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.accentInk)
-                                .lineLimit(1)
-                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Click to inspect memory usage and load or eject local models")
+                    .popover(isPresented: $showMemoryPopover, arrowEdge: .trailing) {
+                        LoadedModelsPopover(dismiss: { showMemoryPopover = false })
+                            .environment(app)
                     }
                     Spacer()
                     appearanceButton
