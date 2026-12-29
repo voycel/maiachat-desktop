@@ -1205,7 +1205,7 @@ public actor LocalEngineScanner {
             let location = explicitLocation ?? storageLocation(for: dedupeKey)
             let quant = detectQuantization(from: displayName)
             let lower = displayName.lowercased()
-            let isDraft = lower.contains("dflash") || lower.contains("dspark") || lower.contains("draft") || lower.contains("eagle")
+            let isDraft = lower.contains("dflash") || lower.contains("dspark") || lower.contains("dfly") || lower.contains("draft") || lower.contains("eagle")
             // Only read config.json when we are permitted to access this path (never dereference /Volumes when includeExternalVolumes == false).
             let detectedContextLength: Int? = (explicitLocation == nil || includeExternalVolumes)
                 ? Self.readModelContextLength(at: logicalURL)
@@ -1530,6 +1530,25 @@ public actor LocalEngineScanner {
         return nil
     }
 
+    /// Returns `true` for companion Per-Layer Embedding (PLE) / Engram lookup-table GGUF files
+    /// (e.g. `Hy4.1-flash-Engram-BF16.gguf`, `DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf`,
+    /// `Qwen4-35B-A3B-PLE-Q8_0.gguf`) that are passed via `llama-server --ple` rather than run standalone.
+    public static func isPLEOrEngramShard(filename: String) -> Bool {
+        let lower = filename.lowercased()
+        guard lower.hasSuffix(".gguf") else { return false }
+        let stem = String(lower.dropLast(5))
+        let tokens = stem.split { !$0.isLetter && !$0.isNumber }
+        return tokens.contains("engram") || tokens.contains("ple")
+    }
+
+    /// Returns `true` for auxiliary GGUF files (`mmproj*`, `*Engram*`, `*PLE*`) that should not appear
+    /// as standalone runnable models in the library.
+    public static func isCompanionGGUF(filename: String) -> Bool {
+        let lower = filename.lowercased()
+        guard lower.hasSuffix(".gguf") else { return false }
+        return lower.hasPrefix("mmproj") || isPLEOrEngramShard(filename: filename)
+    }
+
     /// Parses standard llama.cpp split-shard filenames such as `Model-Q4_K_M-00001-of-00002.gguf`.
     public static func splitGGUFShardInfo(for filename: String) -> (stem: String, index: Int, total: Int)? {
         let pattern = #"(?i)^(.+)-(\d{5})-of-(\d{5})\.gguf$"#
@@ -1580,8 +1599,7 @@ public actor LocalEngineScanner {
                let extTarget = externalSymlinkTargetPath(for: child, externalRootPath: externalRootPath, fileManager: fileManager) {
                 let ext = child.pathExtension.lowercased()
                 if ext == "gguf" {
-                    let lower = child.lastPathComponent.lowercased()
-                    if lower.hasPrefix("mmproj") { continue }
+                    if isCompanionGGUF(filename: child.lastPathComponent) { continue }
                     if let shard = splitGGUFShardInfo(for: child.lastPathComponent) {
                         if shard.index == 1 {
                             onFound(child, shard.stem, 0, extTarget)
@@ -1594,8 +1612,7 @@ public actor LocalEngineScanner {
             }
             let ext = child.pathExtension.lowercased()
             if ext == "gguf" {
-                let lower = child.lastPathComponent.lowercased()
-                if lower.hasPrefix("mmproj") { continue } // skip vision projector companion files
+                if isCompanionGGUF(filename: child.lastPathComponent) { continue } // skip mmproj / PLE / Engram companion files
                 if let shard = splitGGUFShardInfo(for: child.lastPathComponent) {
                     guard shard.index == 1 else { continue } // collapse multi-part GGUF shards into shard 1
                     let size = summedSplitGGUFSize(
@@ -1639,13 +1656,13 @@ public actor LocalEngineScanner {
             if !includeExternalVolumes,
                let extTarget = externalSymlinkTargetPath(for: child, externalRootPath: externalRootPath, fileManager: fileManager) {
                 let fmt: LocalModelFormat = child.pathExtension.lowercased() == "gguf" ? .gguf : defaultFormat
+                if fmt == .gguf && isCompanionGGUF(filename: child.lastPathComponent) { continue }
                 let display = fmt == .gguf ? child.deletingPathExtension().lastPathComponent : name
                 onFound(child, display, fmt, 0, extTarget)
                 continue
             }
             if child.pathExtension.lowercased() == "gguf" {
-                let lower = child.lastPathComponent.lowercased()
-                if lower.hasPrefix("mmproj") { continue }
+                if isCompanionGGUF(filename: child.lastPathComponent) { continue }
                 if let shard = splitGGUFShardInfo(for: child.lastPathComponent) {
                     guard shard.index == 1 else { continue }
                     let size = summedSplitGGUFSize(

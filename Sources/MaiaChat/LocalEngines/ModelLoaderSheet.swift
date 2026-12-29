@@ -55,6 +55,7 @@ struct ModelLoaderSheet: View {
     @ViewState private var options = AccelerationOptions.balanced
     @ViewState private var draftModelPath = ""
     @ViewState private var loopAdapterPath = ""
+    @ViewState private var pleShardPath = ""
     @ViewState private var loading = false
     @ViewState private var error: String?
 
@@ -91,6 +92,36 @@ struct ModelLoaderSheet: View {
         store.draftModels.filter { $0.compatibleEngines.contains(selectedEngineID) }
     }
 
+    private var detectedPLEPath: String? {
+        guard selectedEngineID == .llamaCpp, let model = selectedModel else { return nil }
+        return LocalEngineController.findMatchingPLEPath(for: model.path)
+    }
+
+    private var effectivePLEPath: String? {
+        let trimmed = pleShardPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? detectedPLEPath : trimmed
+    }
+
+    private var detectedMMProjPath: String? {
+        guard selectedEngineID == .llamaCpp, let model = selectedModel else { return nil }
+        return LocalEngineController.findMatchingMMProjPath(for: model.path)
+    }
+
+    private var shouldShowCompanionShardsSection: Bool {
+        guard selectedEngineID == .llamaCpp, let model = selectedModel else { return false }
+        if effectivePLEPath != nil || detectedMMProjPath != nil { return true }
+        let lower = model.name.lowercased()
+        return lower.contains("hy4") || lower.contains("hunyuan") || lower.contains("deepseek-v4") || lower.contains("qwen4")
+    }
+
+    private static func formattedFileSize(atPath path: String) -> String? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let bytes = attrs[.size] as? Int64, bytes > 0 else { return nil }
+        let gb = Double(bytes) / 1_073_741_824.0
+        if gb >= 1.0 { return String(format: "%.1f GB", gb) }
+        return String(format: "%.0f MB", max(1.0, Double(bytes) / 1_048_576.0))
+    }
+
     private struct UMAFitAssessment {
         let label: String
         let detail: String
@@ -110,10 +141,12 @@ struct ModelLoaderSheet: View {
         let freeGB = availableBytes / 1_073_741_824.0
         let ceilingGB = gpuMaxBytes / 1_073_741_824.0
 
+        let pleSuffix = effectivePLEPath != nil ? " · Engram/PLE stays mmap'd on SSD" : ""
+
         if estimatedNeededBytes <= availableBytes * 0.85 && estimatedNeededBytes <= gpuMaxBytes {
             return UMAFitAssessment(
                 label: String(format: "Fits UMA · %.1f / %.0f GB free", neededGB, freeGB),
-                detail: String(format: "Fits with KV cache inside %.0f GB GPU ceiling", ceilingGB),
+                detail: String(format: "Fits with KV cache inside %.0f GB GPU ceiling%@", ceilingGB, pleSuffix),
                 foreground: Theme.done,
                 background: Theme.done.opacity(0.12),
                 border: Theme.done.opacity(0.32)
@@ -121,7 +154,7 @@ struct ModelLoaderSheet: View {
         } else if estimatedNeededBytes <= gpuMaxBytes {
             return UMAFitAssessment(
                 label: String(format: "Tight fit · %.1f / %.0f GB free", neededGB, freeGB),
-                detail: "Enable Exclusive GPU Slot to release resident models first",
+                detail: "Enable Exclusive GPU Slot to release resident models first\(pleSuffix)",
                 foreground: Theme.working,
                 background: Theme.working.opacity(0.14),
                 border: Theme.working.opacity(0.35)
@@ -145,6 +178,9 @@ struct ModelLoaderSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.space4) {
                     targetSection
+                    if shouldShowCompanionShardsSection {
+                        companionShardsSection
+                    }
                     presetSection
                     togglesSection
                     memorySection
@@ -262,6 +298,105 @@ struct ModelLoaderSheet: View {
             }
         }
         .studioCard()
+    }
+
+    private var companionShardsSection: some View {
+        VStack(alignment: .leading, spacing: Theme.space3) {
+            HStack {
+                Text("Companion shards (llama.cpp)")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                StudioTag(text: "Auto-attached", foreground: Theme.accentInk, background: Theme.accentSubtle)
+                    .fixedSize()
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: Theme.space2) {
+                    Text("Engram / PLE (--ple)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer()
+                    if let ple = effectivePLEPath {
+                        let name = URL(fileURLWithPath: ple).lastPathComponent
+                        let sizeLabel = Self.formattedFileSize(atPath: ple).map { " · \($0)" } ?? ""
+                        StudioTag(
+                            text: "\(name)\(sizeLabel)",
+                            foreground: Theme.done,
+                            background: Theme.done.opacity(0.12),
+                            border: Theme.done.opacity(0.32),
+                            monospaced: true
+                        )
+                        .lineLimit(1)
+                    } else {
+                        Text("None detected")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                }
+
+                HStack(spacing: Theme.space2) {
+                    PrivateTextField(
+                        title: detectedPLEPath != nil ? "Auto-detected sibling shard (optional override)" : "Optional external Engram / PLE .gguf path",
+                        text: $pleShardPath
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11, design: .monospaced))
+
+                    Button("Choose…") {
+                        pickPLEShardFile()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    if !pleShardPath.isEmpty {
+                        Button("Auto") {
+                            pleShardPath = ""
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+
+                Text("Stays memory-mapped on SSD via lazy read — does not occupy GPU VRAM.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textMuted)
+            }
+
+            if let mmproj = detectedMMProjPath {
+                Divider().overlay(Theme.hairline)
+                HStack(spacing: Theme.space2) {
+                    Text("Vision projector (--mmproj)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer()
+                    let name = URL(fileURLWithPath: mmproj).lastPathComponent
+                    let sizeLabel = Self.formattedFileSize(atPath: mmproj).map { " · \($0)" } ?? ""
+                    StudioTag(
+                        text: "\(name)\(sizeLabel)",
+                        foreground: Theme.accentInk,
+                        background: Theme.accentSubtle,
+                        monospaced: true
+                    )
+                    .lineLimit(1)
+                }
+            }
+        }
+        .studioCard()
+    }
+
+    private func pickPLEShardFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Select Engram / PLE GGUF Shard"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if let model = selectedModel {
+            panel.directoryURL = URL(fileURLWithPath: model.path).deletingLastPathComponent()
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            pleShardPath = url.path
+        }
     }
 
     private var presetSection: some View {
@@ -510,6 +645,7 @@ struct ModelLoaderSheet: View {
     }
 
     private func syncDraftAndPresetForCurrentSelection() {
+        pleShardPath = ""
         let matchingBest = activeDescriptor.bestSpeedOptions(for: selectedModel, availableModels: store.models)
         if let matchedDraft = matchingBest.draftModelPath,
            compatibleDraftModels.contains(where: { $0.path == matchedDraft }) {
@@ -549,6 +685,7 @@ struct ModelLoaderSheet: View {
         var resolvedOptions = options
         resolvedOptions.draftModelPath = draftModelPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draftModelPath
         resolvedOptions.loopAdapterPath = loopAdapterPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : loopAdapterPath
+        resolvedOptions.pleShardPath = pleShardPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : pleShardPath
 
         Task {
             let ok = await store.loadModel(model, on: selectedEngineID, options: resolvedOptions)

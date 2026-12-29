@@ -4,6 +4,18 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.12] - 2026-12-29 (Build 28)
+
+### Added
+- **Automatic `--ple` Engram / Per-Layer Embedding GGUF Support for `llama.cpp` (`LocalEngineScanner`, `LocalEngineController`, `EngineDescriptor`, `ModelLoaderSheet`):**
+  - Automatically detects sibling (or parent-repo) `*Engram*.gguf` and `*PLE*.gguf` lookup-table shards (e.g. `ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF`'s `Hy4.1-flash-Engram-BF16.gguf`, `DeepSeek-V4.1-Flash-Engram`, `Qwen4-PLE`) and attaches `--ple <path>` alongside `--mmproj` when launching `llama-server`, preferring family-matching shards and highest lookup precision (`BF16 > F16 > Q8_0 > Q6_K > IQ4/Q4`).
+  - Added a **Companion shards (llama.cpp)** card in `ModelLoaderSheet` showing auto-detected `--ple` Engram/PLE and `--mmproj` vision projector files with sizes, plus an optional **Choose…** file picker to point `--ple` at an Engram file stored on an external SSD while keeping active GPU weights on the internal NVMe SSD.
+  - Updated UMA memory fit messaging so SSD-mmap'd Engram/PLE shards do not inflate active Metal GPU memory estimates.
+
+### Fixed
+- **Clean Companion GGUF Filtering (`LocalEngineScanner`, `EngineDescriptor`):**
+  - Filtered standalone `*Engram*.gguf` and `*PLE*.gguf` shards out of the runnable model library (matching `mmproj*.gguf` handling) using strict token matching so ordinary names never false-positive, and classified `dfly-*` speculative drafter GGUFs as draft models rather than standalone chat models.
+
 ## [2.3.11] - 2026-12-28 (Build 27)
 
 ### Added

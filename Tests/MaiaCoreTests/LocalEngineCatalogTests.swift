@@ -790,4 +790,94 @@ struct LocalEngineCatalogTests {
         #expect(hasSingleSlot)
         #expect(hasBatch2048)
     }
+
+    @Test func shouldSkipCompanionPLEEngramShardsAndPassPLEFlagToLlamaServer() throws {
+        // Verify strict token matching so ordinary words like "Simple" or "Example" never false-positive.
+        #expect(LocalEngineScanner.isPLEOrEngramShard(filename: "Hy4.1-flash-Engram-BF16.gguf"))
+        #expect(LocalEngineScanner.isPLEOrEngramShard(filename: "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"))
+        #expect(LocalEngineScanner.isPLEOrEngramShard(filename: "Qwen4-35B-A3B-PLE-Q8_0.gguf"))
+        #expect(!LocalEngineScanner.isPLEOrEngramShard(filename: "Hy4.1-flash-GSQ-RCO-Q3_K_S.gguf"))
+        #expect(!LocalEngineScanner.isPLEOrEngramShard(filename: "Simple-Example-Q4_K_M.gguf"))
+
+        let tmp = FileManager.default.temporaryDirectory.appending(path: "maia-ple-gguf-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let aiModels = tmp.appending(path: "AI-Models", directoryHint: .isDirectory)
+        let hyDir = aiModels.appending(path: "gguf/ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: hyDir, withIntermediateDirectories: true)
+
+        let mainGGUF = hyDir.appending(path: "Hy4.1-flash-GSQ-RCO-Q3_K_S.gguf")
+        let engramBF16 = hyDir.appending(path: "Hy4.1-flash-Engram-BF16.gguf")
+        let engramIQ4 = hyDir.appending(path: "Hy4.1-flash-Engram-IQ4_NL.gguf")
+        let mmprojBF16 = hyDir.appending(path: "mmproj-Hy4.1-flash-BF16.gguf")
+        let dflyDraft = hyDir.appending(path: "dfly-Hy4.1-flash-Q8_0.gguf")
+        try Data(repeating: 1, count: 4096).write(to: mainGGUF)
+        try Data(repeating: 2, count: 8192).write(to: engramBF16)
+        try Data(repeating: 3, count: 2048).write(to: engramIQ4)
+        try Data(repeating: 4, count: 1024).write(to: mmprojBF16)
+        try Data(repeating: 5, count: 512).write(to: dflyDraft)
+
+        // Also place an unrelated model directly under gguf/ alongside an Engram file to confirm no cross-family bleed.
+        let flatGGUFDir = aiModels.appending(path: "gguf", directoryHint: .isDirectory)
+        let unrelatedModel = flatGGUFDir.appending(path: "Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
+        let flatEngram = flatGGUFDir.appending(path: "Hy4.1-flash-Engram-BF16.gguf")
+        try Data(repeating: 6, count: 2048).write(to: unrelatedModel)
+        try Data(repeating: 7, count: 4096).write(to: flatEngram)
+
+        let external = tmp.appending(path: "External", directoryHint: .isDirectory)
+        let found = LocalEngineScanner.discoverDiskModels(
+            aiModelsDirectory: aiModels,
+            externalModelsDirectory: external,
+            includeExternalVolumes: false
+        )
+
+        // Engram and mmproj files must never appear as standalone models.
+        #expect(!found.contains(where: { $0.name.lowercased().contains("engram") }))
+        #expect(!found.contains(where: { $0.name.lowercased().contains("mmproj") }))
+
+        let draft = try #require(found.first(where: { $0.name == "dfly-Hy4.1-flash-Q8_0" }))
+        #expect(draft.isDraftModel)
+        #expect(!draft.isChatCapable)
+
+        let hyModel = try #require(found.first(where: { $0.name == "Hy4.1-flash-GSQ-RCO-Q3_K_S" }))
+        #expect(hyModel.isChatCapable)
+        #expect(hyModel.sizeBytes == 4096) // active GPU weights only; SSD-mmap'd Engram excluded from UMA weight size
+        #expect(hyModel.quantization == "Q3_K_S")
+        #expect(hyModel.preferredEngineID == .llamaCpp)
+
+        let llamaDesc = EngineDescriptor.descriptor(for: .llamaCpp)
+        let bestOpts = llamaDesc.bestSpeedOptions(for: hyModel)
+        let cmd = try LocalEngineController.buildStartCommand(
+            for: llamaDesc,
+            binaryPath: "/Users/testuser/.local/bin/llama-server",
+            model: hyModel,
+            options: bestOpts
+        )
+        let pleIndex = try #require(cmd.arguments.firstIndex(of: "--ple"))
+        #expect(cmd.arguments[pleIndex + 1].hasSuffix("/Hy4.1-flash-Engram-BF16.gguf")) // prefers BF16 over IQ4_NL
+        #expect(cmd.arguments.contains("--mmproj"))
+        #expect(cmd.arguments.contains(where: { $0.hasSuffix("/mmproj-Hy4.1-flash-BF16.gguf") }))
+
+        // Explicit external SSD override must take precedence over the sibling shard.
+        var customOpts = bestOpts
+        customOpts.pleShardPath = "/Volumes/M2 HDD/LLM Models/Hy4.1-flash-Engram-BF16.gguf"
+        let overrideCmd = try LocalEngineController.buildStartCommand(
+            for: llamaDesc,
+            binaryPath: "/Users/testuser/.local/bin/llama-server",
+            model: hyModel,
+            options: customOpts
+        )
+        let overridePleIndex = try #require(overrideCmd.arguments.firstIndex(of: "--ple"))
+        #expect(overrideCmd.arguments[overridePleIndex + 1] == "/Volumes/M2 HDD/LLM Models/Hy4.1-flash-Engram-BF16.gguf")
+
+        // Unrelated model in flat gguf/ root must NOT inherit Hy4.1's Engram shard.
+        let museModel = try #require(found.first(where: { $0.name == "Muse-Glimmer-1.5-30B-Q4_K_M" }))
+        let museCmd = try LocalEngineController.buildStartCommand(
+            for: llamaDesc,
+            binaryPath: "/Users/testuser/.local/bin/llama-server",
+            model: museModel,
+            options: llamaDesc.bestSpeedOptions(for: museModel)
+        )
+        #expect(!museCmd.arguments.contains("--ple"))
+    }
 }

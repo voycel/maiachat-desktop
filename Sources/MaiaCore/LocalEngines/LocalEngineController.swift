@@ -525,6 +525,10 @@ public actor LocalEngineController {
             } else if isHybridMLA {
                 args += ["-c", "65536"]
             }
+            let explicitPLE = options.pleShardPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let ple = (explicitPLE?.isEmpty == false ? explicitPLE : nil) ?? Self.findMatchingPLEPath(for: model.path) {
+                args += ["--ple", ple]
+            }
             if let mmproj = Self.findMatchingMMProjPath(for: model.path) {
                 args += ["--mmproj", mmproj, "-b", "2048", "-ub", "2048"]
             }
@@ -535,6 +539,92 @@ public actor LocalEngineController {
             }
             return EngineLaunchCommand(executable: binaryPath, arguments: args, environment: env, port: port)
         }
+    }
+
+    /// Locates a sibling (or parent repo-level) Per-Layer Embedding / Engram GGUF shard
+    /// (e.g. `Hy4.1-flash-Engram-BF16.gguf`) for `llama-server --ple`.
+    /// Prefers family-matching shards and highest lookup precision (`BF16 > F16 > Q8_0 > Q6_K > IQ4/Q4`).
+    public static func findMatchingPLEPath(
+        for modelPath: String,
+        fileManager: FileManager = .default
+    ) -> String? {
+        let modelURL = URL(fileURLWithPath: modelPath).standardizedFileURL
+        let modelFilename = modelURL.lastPathComponent
+        let modelFamily = leadingFamilyToken(for: modelFilename)
+        let dirURL = modelURL.deletingLastPathComponent()
+
+        let genericRoots: Set<String> = [
+            "gguf", "ai-models", "llm models", "lmstudio", "lm studio", "unsloth", "models", "hub"
+        ]
+
+        func bestPLE(in directory: URL, requireFamilyMatch: Bool) -> String? {
+            guard let children = try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) else {
+                return nil
+            }
+            let candidates = children.filter { child in
+                child.standardizedFileURL != modelURL &&
+                LocalEngineScanner.isPLEOrEngramShard(filename: child.lastPathComponent)
+            }
+            guard !candidates.isEmpty else { return nil }
+
+            let familyMatched = candidates.filter {
+                guard let modelFamily, let shardFamily = leadingFamilyToken(for: $0.lastPathComponent) else {
+                    return false
+                }
+                return shardFamily == modelFamily
+            }
+
+            let pool: [URL]
+            if !familyMatched.isEmpty {
+                pool = familyMatched
+            } else if requireFamilyMatch {
+                return nil
+            } else {
+                pool = candidates
+            }
+
+            let ranked = pool.sorted { lhs, rhs in
+                let l = lhs.lastPathComponent.lowercased()
+                let r = rhs.lastPathComponent.lowercased()
+                func rank(_ name: String) -> Int {
+                    if name.contains("bf16") { return 0 }
+                    if name.contains("f16") || name.contains("fp16") { return 1 }
+                    if name.contains("q8_0") || name.contains("q8") { return 2 }
+                    if name.contains("q6") { return 3 }
+                    if name.contains("iq4") || name.contains("q4") { return 4 }
+                    return 5
+                }
+                if rank(l) != rank(r) { return rank(l) < rank(r) }
+                return l < r
+            }
+            return ranked.first?.path
+        }
+
+        let dirNameLower = dirURL.lastPathComponent.lowercased()
+        let inGenericRoot = genericRoots.contains(dirNameLower)
+        if let found = bestPLE(in: dirURL, requireFamilyMatch: inGenericRoot) {
+            return found
+        }
+
+        // Support quant subfolders inside a shared repo folder (e.g. `<repo>/Q3_K_S/model.gguf`
+        // with `<repo>/Hy4.1-flash-Engram-BF16.gguf`), strictly requiring a matching family prefix.
+        let parentURL = dirURL.deletingLastPathComponent()
+        if !inGenericRoot && !genericRoots.contains(parentURL.lastPathComponent.lowercased()) {
+            return bestPLE(in: parentURL, requireFamilyMatch: true)
+        }
+        return nil
+    }
+
+    private static func leadingFamilyToken(for filename: String) -> String? {
+        let lower = filename.lowercased()
+        let stem = lower.hasSuffix(".gguf") ? String(lower.dropLast(5)) : lower
+        let parts = stem.split { $0 == "-" || $0 == "_" }
+        guard let first = parts.first, !first.isEmpty else { return nil }
+        return String(first)
     }
 
     /// Locates a sibling `mmproj*.gguf` multimodal vision projector next to a GGUF model file.

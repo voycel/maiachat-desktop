@@ -689,7 +689,7 @@ public struct LocalModelEntry: Identifiable, Hashable, Codable, Sendable {
         guard !lower.isEmpty, MediaFamily.identify(lower) == .unknown else { return false }
         let nonChatTokens = [
             "embed", "rerank", "bge-", "bge_", "e5-", "whisper", "tts",
-            "kokoro", "piper", "bark", "parakeet", "mmproj", "dflash", "dspark", "draft", "eagle", "stable-diffusion",
+            "kokoro", "piper", "bark", "parakeet", "mmproj", "dflash", "dspark", "dfly", "draft", "eagle", "engram", "stable-diffusion",
         ]
         return !nonChatTokens.contains(where: { lower.contains($0) })
     }
@@ -781,6 +781,9 @@ public struct AccelerationOptions: Codable, Hashable, Sendable {
     public var burstEdit: Bool
     public var loopedT2: Bool
     public var loopAdapterPath: String?
+    /// Optional explicit Per-Layer Embedding / Engram GGUF shard path passed to `llama-server --ple`.
+    /// When `nil`, `llama.cpp` automatically attaches any matching sibling `*Engram*.gguf` / `*PLE*.gguf` shard.
+    public var pleShardPath: String?
     /// Explicit token context override, or `0` (`maxAvailableContext`) to use the model's max available context.
     public var contextLength: Int
     public var anePrefill: Bool
@@ -794,6 +797,7 @@ public struct AccelerationOptions: Codable, Hashable, Sendable {
         burstEdit: Bool = false,
         loopedT2: Bool = false,
         loopAdapterPath: String? = nil,
+        pleShardPath: String? = nil,
         contextLength: Int = AccelerationOptions.maxAvailableContext,
         anePrefill: Bool = true,
         kvQuant: KVQuantization = .auto,
@@ -805,6 +809,7 @@ public struct AccelerationOptions: Codable, Hashable, Sendable {
         self.burstEdit = burstEdit
         self.loopedT2 = loopedT2
         self.loopAdapterPath = loopAdapterPath
+        self.pleShardPath = pleShardPath
         self.contextLength = contextLength
         self.anePrefill = anePrefill
         self.kvQuant = kvQuant
