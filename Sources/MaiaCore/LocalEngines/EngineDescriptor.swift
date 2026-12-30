@@ -342,7 +342,7 @@ public struct EngineDescriptor: Identifiable, Hashable, Codable, Sendable {
             modelsPath: "/v1/models",
             capabilities: [.dflash2, .mtp, .burstEdit, .metal4, .anePrefill, .ssdKv, .anthropicAPI, .claudeLaunch],
             updateSource: .githubRelease(owner: "jundot", repo: "omlx", includePrereleases: true),
-            updateCommand: "open https://github.com/jundot/omlx/releases",
+            updateCommand: "Auto-update oMLX.app from jundot/omlx GitHub Releases",
             websiteURL: URL(string: "https://github.com/jundot/omlx")!,
             repoURL: URL(string: "https://github.com/jundot/omlx")!,
             installCommand: "open https://github.com/jundot/omlx/releases/latest",
@@ -471,7 +471,7 @@ public struct EngineDescriptor: Identifiable, Hashable, Codable, Sendable {
             modelsPath: "/v1/models",
             capabilities: [.dflash2, .mtp, .metal4, .anthropicAPI],
             updateSource: .githubRelease(owner: "ashhart", repo: "TensorFold", includePrereleases: false),
-            updateCommand: "open https://github.com/ashhart/TensorFold/releases",
+            updateCommand: "Auto-update TensorFold from ashhart/TensorFold GitHub Releases",
             websiteURL: URL(string: "https://github.com/ashhart/TensorFold")!,
             repoURL: URL(string: "https://github.com/ashhart/TensorFold")!,
             installCommand: "open https://github.com/ashhart/TensorFold/releases/latest"
@@ -508,7 +508,7 @@ public struct EngineDescriptor: Identifiable, Hashable, Codable, Sendable {
             modelsPath: "/api/tags",
             capabilities: [.metal4, .anthropicAPI],
             updateSource: .githubRelease(owner: "ollama", repo: "ollama", includePrereleases: false),
-            updateCommand: "open -a Ollama",
+            updateCommand: "Auto-update Ollama (Homebrew or Ollama.app)",
             websiteURL: URL(string: "https://ollama.com")!,
             repoURL: URL(string: "https://github.com/ollama/ollama")!,
             installCommand: "brew install --cask ollama"

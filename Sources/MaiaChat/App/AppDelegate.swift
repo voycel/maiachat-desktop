@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let app = AppModel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        PanelPresenter.recordLaunchBundleFingerprint()
         app.applyAppearance()
         if app.mediaStore.queue.jobs.contains(where: { $0.state == .queued }) { app.mediaStore.scan() }
         NSApp.servicesProvider = self

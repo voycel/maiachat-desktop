@@ -468,8 +468,8 @@ public actor LocalEngineScanner {
     /// Extracts a clean semantic/calver version string from arbitrary CLI `--version` output (ANSI-safe).
     public static func parseVersion(from rawOutput: String) -> String? {
         let stripped = stripANSI(rawOutput)
-        // Match calver (2026.12.06.1, 2026.12.4) or semver (0.8.6rc1, 0.4.30-beta+1, 1.7.7) with optional leading 'v'.
-        let pattern = #"(?i)\bv?(\d{1,4}\.\d+(?:\.\d+){0,2}(?:(?:rc|a|b|alpha|beta|dev|pre)\d+|-[0-9A-Za-z.\-]+)?(?:\+[0-9A-Za-z.\-]+)?)\b"#
+        // Match calver (2026.12.06.1, 2026.12.4) or semver (0.8.6rc1, 0.8.10.dev2, 0.4.30-beta+1, 1.7.7) with optional leading 'v'.
+        let pattern = #"(?i)\bv?(\d{1,4}\.\d+(?:\.\d+){0,2}(?:\.?(?:rc|a|b|alpha|beta|dev|pre)\d+|-[0-9A-Za-z.\-]+)?(?:\+[0-9A-Za-z.\-]+)?)\b"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         for line in stripped.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)

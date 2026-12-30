@@ -230,19 +230,21 @@ struct HarnessView: View {
     }
 
     private func chooseWorkspaceFolder() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose Workspace Folder"
-        panel.prompt = "Select Folder"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
+        let initial: URL?
         if !workspacePath.isEmpty {
-            panel.directoryURL = URL(fileURLWithPath: workspacePath)
-        } else if let studioURL = app.studioStore.workspaceURL {
-            panel.directoryURL = studioURL
+            initial = URL(fileURLWithPath: workspacePath)
+        } else {
+            initial = app.studioStore.workspaceURL
         }
-        if panel.runModal() == .OK, let url = panel.url {
+        PanelPresenter.open(
+            title: "Choose Workspace Folder",
+            prompt: "Select Folder",
+            initialDirectory: initial,
+            canChooseFiles: false,
+            canChooseDirectories: true,
+            allowsMultipleSelection: false,
+            canCreateDirectories: true
+        ) { url in
             workspacePath = url.path
         }
     }

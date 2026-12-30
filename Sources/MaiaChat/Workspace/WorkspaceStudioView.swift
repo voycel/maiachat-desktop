@@ -4223,13 +4223,13 @@ private struct CreateWorktreeSheet: View {
     }
 
     private func pickDestination() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.prompt = "Select Parent Folder"
-        panel.directoryURL = WorkspaceManager.defaultProjectsParentURL
-        if panel.runModal() == .OK, let url = panel.url {
+        PanelPresenter.open(
+            prompt: "Select Parent Folder",
+            initialDirectory: WorkspaceManager.defaultProjectsParentURL,
+            canChooseFiles: false,
+            canChooseDirectories: true,
+            canCreateDirectories: true
+        ) { url in
             let suffix = branchName.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "/", with: "-")
             destinationPath = suffix.isEmpty ? url.path : url.appending(path: suffix).path
         }

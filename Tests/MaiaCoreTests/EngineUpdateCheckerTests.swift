@@ -83,4 +83,38 @@ struct EngineUpdateCheckerTests {
         let second = await checker.check(status: qwegnStatus, forceRefresh: false)
         #expect(second.checkedAt == first.checkedAt)
     }
+
+    @Test func shouldParseDotSeparatedDevVersionsAndSelectMacOSReleaseAssets() {
+        #expect(LocalEngineScanner.parseVersion(from: "v0.8.10.dev2") == "0.8.10.dev2")
+        #expect(LocalEngineScanner.parseVersion(from: "0.8.10.dev1") == "0.8.10.dev1")
+        #expect(EngineUpdateChecker.isUpdateAvailable(installed: "0.8.8", latest: "0.8.10.dev2"))
+        #expect(EngineUpdateChecker.isUpdateAvailable(installed: "0.8.10.dev1", latest: "0.8.10.dev2"))
+        #expect(!EngineUpdateChecker.isUpdateAvailable(installed: "0.8.10.dev2", latest: "0.8.10.dev2"))
+        #expect(EngineUpdateChecker.isUpdateAvailable(installed: "0.8.10.dev2", latest: "0.8.10"))
+
+        let omlxAssets: [[String: Any]] = [
+            ["name": "omlx-0.8.10.dev2-cp312.whl", "browser_download_url": "https://example.com/omlx.whl"],
+            ["name": "oMLX-0.8.10.dev2-macos15-sequoia.dmg", "browser_download_url": "https://example.com/macos15.dmg"],
+            ["name": "oMLX-0.8.10.dev2-macos26-27.dmg", "browser_download_url": "https://example.com/macos26.dmg"],
+        ]
+        let tahoeAsset = LocalEngineController.selectGitHubDMGAsset(from: omlxAssets, macOSMajorVersion: 27)
+        #expect(tahoeAsset?.name == "oMLX-0.8.10.dev2-macos26-27.dmg")
+        let sequoiaAsset = LocalEngineController.selectGitHubDMGAsset(from: omlxAssets, macOSMajorVersion: 15)
+        #expect(sequoiaAsset?.name == "oMLX-0.8.10.dev2-macos15-sequoia.dmg")
+
+        let tfAssets: [[String: Any]] = [
+            ["name": "tensorfold-1.5.1-linux-aarch64.tar.gz", "browser_download_url": "https://example.com/linux.tar.gz"],
+            ["name": "tensorfold-1.5.1-macos-arm64-myelin.tar.gz", "browser_download_url": "https://example.com/myelin.tar.gz"],
+            ["name": "tensorfold-1.5.1-macos-arm64.tar.gz", "browser_download_url": "https://example.com/macos-arm64.tar.gz"],
+            ["name": "tensorfold-1.5.1-macos-arm64.tar.gz.sha256", "browser_download_url": "https://example.com/macos-arm64.tar.gz.sha256"],
+        ]
+        let tfPicked = LocalEngineController.selectTensorFoldArchiveAsset(from: tfAssets, isARM64: true)
+        #expect(tfPicked?.name == "tensorfold-1.5.1-macos-arm64.tar.gz")
+        #expect(tfPicked?.sha256URL?.absoluteString == "https://example.com/macos-arm64.tar.gz.sha256")
+
+        #expect(LocalEngineController.isBrowserOnlyCommand("open https://github.com/jundot/omlx/releases"))
+        #expect(LocalEngineController.isBrowserOnlyCommand("open -a Ollama"))
+        #expect(!LocalEngineController.isBrowserOnlyCommand("brew upgrade incoai/tap/splash"))
+        #expect(!LocalEngineController.isBrowserOnlyCommand(EngineDescriptor.descriptor(for: .omlx).updateCommand))
+    }
 }

@@ -314,10 +314,14 @@ struct MediaStudioView: View {
                 Button("Remove") { store.settings.reference = nil }
             } else {
                 Button {
-                    let panel = NSOpenPanel()
-                    panel.allowedContentTypes = [.png, .jpeg, .heic, .webP]
-                    guard panel.runModal() == .OK else { return }
-                    store.settings.reference = panel.url
+                    PanelPresenter.open(
+                        canChooseFiles: true,
+                        canChooseDirectories: false,
+                        canCreateDirectories: false,
+                        allowedContentTypes: [.png, .jpeg, .heic, .webP]
+                    ) { url in
+                        store.settings.reference = url
+                    }
                 } label: { Label("Add reference image", systemImage: "photo.badge.plus") }
                 .disabled(clean)
                 .help(clean ? "File selection is hidden while sharing" : "Use a local image as a starting point")

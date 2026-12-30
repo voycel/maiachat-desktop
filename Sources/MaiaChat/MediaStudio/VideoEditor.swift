@@ -130,10 +130,15 @@ struct VideoEditor: View {
                 Button("Remove") { store.videoSettings.reference = nil }
             } else {
                 Button {
-                    let panel = NSOpenPanel()
-                    panel.allowedContentTypes = [.png, .jpeg]
-                    panel.prompt = "Use first frame"
-                    if panel.runModal() == .OK { store.videoSettings.reference = panel.url }
+                    PanelPresenter.open(
+                        prompt: "Use first frame",
+                        canChooseFiles: true,
+                        canChooseDirectories: false,
+                        canCreateDirectories: false,
+                        allowedContentTypes: [.png, .jpeg]
+                    ) { url in
+                        store.videoSettings.reference = url
+                    }
                 } label: { Label("Choose first frame…", systemImage: "photo.badge.plus") }.disabled(clean)
             }
         }

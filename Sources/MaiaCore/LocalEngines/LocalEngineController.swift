@@ -1325,13 +1325,559 @@ public actor LocalEngineController {
         }
     }
 
-    /// Runs the engine's `updateCommand`, streaming live stdout/stderr lines and recording them in the ring buffer.
+    /// Asset selected from a GitHub Release payload for native macOS engine updates.
+    public struct GitHubReleaseAsset: Equatable, Sendable {
+        public let name: String
+        public let downloadURL: URL
+        public let sha256URL: URL?
+
+        public init(name: String, downloadURL: URL, sha256URL: URL? = nil) {
+            self.name = name
+            self.downloadURL = downloadURL
+            self.sha256URL = sha256URL
+        }
+    }
+
+    /// Selects the best macOS `.dmg` asset from a GitHub release asset array for the host macOS version.
+    /// On macOS 26+ prefers `macos26`/`macos27` DMGs; on macOS 15 prefers `macos15`/`sequoia` DMGs.
+    public static func selectGitHubDMGAsset(
+        from assets: [[String: Any]],
+        macOSMajorVersion: Int
+    ) -> GitHubReleaseAsset? {
+        let dmgAssets: [(name: String, lower: String, url: URL)] = assets.compactMap { asset in
+            guard let name = asset["name"] as? String,
+                  let rawURL = asset["browser_download_url"] as? String,
+                  let url = URL(string: rawURL),
+                  name.lowercased().hasSuffix(".dmg") else {
+                return nil
+            }
+            return (name, name.lowercased(), url)
+        }
+        guard !dmgAssets.isEmpty else { return nil }
+
+        let picked: (name: String, lower: String, url: URL)
+        if macOSMajorVersion >= 26 {
+            picked = dmgAssets.first(where: { $0.lower.contains("macos26") || $0.lower.contains("macos27") || $0.lower.contains("tahoe") })
+                ?? dmgAssets.first(where: { $0.lower.contains("macos15") || $0.lower.contains("sequoia") })
+                ?? dmgAssets[0]
+        } else {
+            picked = dmgAssets.first(where: { $0.lower.contains("macos15") || $0.lower.contains("sequoia") })
+                ?? dmgAssets.first(where: { !$0.lower.contains("macos26") && !$0.lower.contains("macos27") })
+                ?? dmgAssets[0]
+        }
+        return GitHubReleaseAsset(name: picked.name, downloadURL: picked.url)
+    }
+
+    /// Selects the macOS binary `.tar.gz` asset (and companion `.sha256` if published) for TensorFold releases.
+    public static func selectTensorFoldArchiveAsset(
+        from assets: [[String: Any]],
+        isARM64: Bool = true
+    ) -> GitHubReleaseAsset? {
+        let archToken = isARM64 ? "arm64" : "x86_64"
+        let tarballs: [(name: String, lower: String, url: URL)] = assets.compactMap { asset in
+            guard let name = asset["name"] as? String,
+                  let rawURL = asset["browser_download_url"] as? String,
+                  let url = URL(string: rawURL),
+                  name.lowercased().hasSuffix(".tar.gz") else {
+                return nil
+            }
+            return (name, name.lowercased(), url)
+        }
+        let macMatches = tarballs.filter {
+            ($0.lower.contains("macos") || $0.lower.contains("darwin"))
+                && $0.lower.contains(archToken)
+                && !$0.lower.contains("-engine-")
+        }
+        guard let picked = macMatches.first(where: { !$0.lower.contains("myelin") }) ?? macMatches.first else {
+            return nil
+        }
+        let shaName = picked.name + ".sha256"
+        let shaURL: URL? = assets.first(where: { ($0["name"] as? String) == shaName })
+            .flatMap { $0["browser_download_url"] as? String }
+            .flatMap(URL.init(string:))
+        return GitHubReleaseAsset(name: picked.name, downloadURL: picked.url, sha256URL: shaURL)
+    }
+
+    /// Returns true when a shell command only opens a browser URL or GUI app instead of installing an update.
+    public static func isBrowserOnlyCommand(_ command: String) -> Bool {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("open http://")
+            || trimmed.hasPrefix("open https://")
+            || trimmed.hasPrefix("open -a ")
+    }
+
+    /// Runs the engine's updater (using native automated GitHub/app updaters for oMLX, TensorFold, and Ollama,
+    /// and shell commands for CLI/Homebrew engines), streaming live progress lines.
     public func runUpdate(for descriptor: EngineDescriptor) -> AsyncStream<String> {
-        streamLifecycleShellCommand(
+        let canonical = EngineDescriptor.descriptor(for: descriptor.id)
+        if descriptor.updateCommand == canonical.updateCommand {
+            switch descriptor.id {
+            case .omlx:
+                return runOMLXGitHubDMGUpdate(descriptor: descriptor)
+            case .tensorfold:
+                return runTensorFoldGitHubTarballUpdate(descriptor: descriptor)
+            case .ollama:
+                return runOllamaUpdate(descriptor: descriptor)
+            default:
+                break
+            }
+        }
+        return streamLifecycleShellCommand(
             descriptor.updateCommand,
             verb: "Updating",
             descriptor: descriptor
         )
+    }
+
+    private func runOMLXGitHubDMGUpdate(descriptor: EngineDescriptor) -> AsyncStream<String> {
+        let engineID = descriptor.id
+        let home = homeDirectory
+
+        return AsyncStream { continuation in
+            let task = Task.detached(priority: .userInitiated) {
+                func emit(_ line: String, stream: EngineLogEntry.StreamKind = .stdout) async {
+                    continuation.yield(line)
+                    await self.appendLog(EngineLogEntry(engineID: engineID, stream: stream, line: line))
+                }
+
+                await emit("Checking latest jundot/omlx release on GitHub…", stream: .system)
+
+                do {
+                    guard let apiURL = URL(string: "https://api.github.com/repos/jundot/omlx/releases?per_page=10") else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Invalid GitHub releases URL")
+                    }
+                    var req = URLRequest(url: apiURL)
+                    req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                    req.setValue("MaiaChat-macOS", forHTTPHeaderField: "User-Agent")
+                    req.timeoutInterval = 20
+
+                    let (data, response) = try await URLSession.shared.data(for: req)
+                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                          let releases = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Could not query GitHub releases for jundot/omlx")
+                    }
+
+                    let macMajor = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+                    var chosenTag: String?
+                    var chosenAsset: GitHubReleaseAsset?
+                    for rel in releases {
+                        if (rel["draft"] as? Bool) == true { continue }
+                        guard let assets = rel["assets"] as? [[String: Any]],
+                              let asset = Self.selectGitHubDMGAsset(from: assets, macOSMajorVersion: macMajor) else {
+                            continue
+                        }
+                        chosenTag = (rel["tag_name"] as? String) ?? (rel["name"] as? String) ?? "latest"
+                        chosenAsset = asset
+                        break
+                    }
+
+                    guard let asset = chosenAsset, let tag = chosenTag else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "No macOS .dmg asset found in jundot/omlx releases")
+                    }
+
+                    await emit("Found oMLX \(tag) — downloading \(asset.name) (macOS \(macMajor))…")
+
+                    let workDir = FileManager.default.temporaryDirectory
+                        .appending(path: "maia-omlx-update-\(UUID().uuidString)", directoryHint: .isDirectory)
+                    try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+                    defer { try? FileManager.default.removeItem(at: workDir) }
+
+                    let dmgURL = workDir.appending(path: asset.name)
+                    let dlExit = Self.runSyncProcess(
+                        executable: "/usr/bin/curl",
+                        arguments: ["-fSL", "--retry", "2", "-o", dmgURL.path, asset.downloadURL.absoluteString]
+                    )
+                    guard dlExit.code == 0, FileManager.default.fileExists(atPath: dmgURL.path) else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Download failed (\(dlExit.stderr.trimmingCharacters(in: .whitespacesAndNewlines)))")
+                    }
+                    let dmgBytes = (try? dmgURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    await emit(String(format: "Downloaded %.1f MB — mounting disk image…", Double(dmgBytes) / 1_048_576.0))
+
+                    let attach = Self.runSyncProcess(
+                        executable: "/usr/bin/hdiutil",
+                        arguments: ["attach", "-nobrowse", "-readonly", "-plist", dmgURL.path]
+                    )
+                    guard attach.code == 0,
+                          let mountPoint = Self.parseHdiutilMountPoint(from: attach.stdout) else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Could not mount \(asset.name): \(attach.stderr)")
+                    }
+                    defer {
+                        _ = Self.runSyncProcess(executable: "/usr/bin/hdiutil", arguments: ["detach", mountPoint, "-force"])
+                    }
+
+                    let mountURL = URL(fileURLWithPath: mountPoint, isDirectory: true)
+                    let mountedItems = (try? FileManager.default.contentsOfDirectory(at: mountURL, includingPropertiesForKeys: nil)) ?? []
+                    guard let sourceApp = mountedItems.first(where: { $0.lastPathComponent.lowercased() == "omlx.app" })
+                        ?? mountedItems.first(where: { $0.pathExtension.lowercased() == "app" }) else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "No oMLX.app bundle found inside \(asset.name)")
+                    }
+
+                    let wasRunningApp = Self.isProcessRunning(exactName: "oMLX")
+                    let wasRunningServer = Self.isProcessRunning(exactName: "omlx-server")
+                    if wasRunningApp || wasRunningServer {
+                        await emit("Stopping running oMLX before replacing app bundle…")
+                        try? await self.stopEngine(.omlx)
+                        if wasRunningApp {
+                            _ = Self.runSyncProcess(
+                                executable: "/usr/bin/osascript",
+                                arguments: ["-e", #"tell application "oMLX" to quit"#]
+                            )
+                        }
+                        for _ in 0..<20 {
+                            if !Self.isProcessRunning(exactName: "oMLX") && !Self.isProcessRunning(exactName: "omlx-server") {
+                                break
+                            }
+                            try? await Task.sleep(for: .milliseconds(250))
+                        }
+                        if Self.isProcessRunning(exactName: "omlx-server") {
+                            _ = Self.runSyncProcess(executable: "/usr/bin/pkill", arguments: ["-TERM", "-x", "omlx-server"])
+                            try? await Task.sleep(for: .milliseconds(500))
+                        }
+                        if Self.isProcessRunning(exactName: "oMLX") {
+                            _ = Self.runSyncProcess(executable: "/usr/bin/pkill", arguments: ["-TERM", "-x", "oMLX"])
+                            try? await Task.sleep(for: .milliseconds(500))
+                        }
+                    }
+
+                    let targetAppsDir = FileManager.default.isWritableFile(atPath: "/Applications")
+                        ? URL(fileURLWithPath: "/Applications", isDirectory: true)
+                        : home.appending(path: "Applications", directoryHint: .isDirectory)
+                    try FileManager.default.createDirectory(at: targetAppsDir, withIntermediateDirectories: true)
+
+                    let targetApp = targetAppsDir.appending(path: "oMLX.app", directoryHint: .isDirectory)
+                    let stagingApp = targetAppsDir.appending(path: ".oMLX.app.staging-\(UUID().uuidString)", directoryHint: .isDirectory)
+                    let backupApp = targetAppsDir.appending(path: ".oMLX.app.backup-\(UUID().uuidString)", directoryHint: .isDirectory)
+                    defer { try? FileManager.default.removeItem(at: stagingApp) }
+
+                    await emit("Installing \(sourceApp.lastPathComponent) into \(targetAppsDir.path)…")
+                    let copyRes = Self.runSyncProcess(
+                        executable: "/usr/bin/ditto",
+                        arguments: [sourceApp.path, stagingApp.path]
+                    )
+                    guard copyRes.code == 0 else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Failed to copy oMLX.app: \(copyRes.stderr)")
+                    }
+
+                    let fm = FileManager.default
+                    let hadExisting = fm.fileExists(atPath: targetApp.path)
+                    do {
+                        if hadExisting {
+                            try fm.moveItem(at: targetApp, to: backupApp)
+                        }
+                        try fm.moveItem(at: stagingApp, to: targetApp)
+                        if hadExisting {
+                            try? fm.removeItem(at: backupApp)
+                        }
+                    } catch {
+                        if hadExisting && !fm.fileExists(atPath: targetApp.path) && fm.fileExists(atPath: backupApp.path) {
+                            try? fm.moveItem(at: backupApp, to: targetApp)
+                        }
+                        throw EngineControllerError.processLaunchFailed(engineID, "Failed to replace \(targetApp.path): \(error.localizedDescription)")
+                    }
+
+                    let plistURL = targetApp.appending(path: "Contents/Info.plist")
+                    let installedVer: String = {
+                        if let data = try? Data(contentsOf: plistURL),
+                           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                           let short = plist["CFBundleShortVersionString"] as? String {
+                            return short
+                        }
+                        return tag
+                    }()
+                    await emit("Verified /Applications/oMLX.app version \(installedVer).")
+
+                    if wasRunningApp || wasRunningServer {
+                        await emit("Relaunching oMLX…")
+                        _ = Self.runSyncProcess(executable: "/usr/bin/open", arguments: ["-g", "-a", targetApp.path])
+                        try? await Task.sleep(for: .seconds(2))
+                    }
+
+                    await emit("Updating finished cleanly (exit 0) — oMLX is now at \(installedVer).", stream: .system)
+                } catch {
+                    await emit("Update failed: \(error.localizedDescription)", stream: .stderr)
+                }
+                continuation.finish()
+            }
+
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    private func runTensorFoldGitHubTarballUpdate(descriptor: EngineDescriptor) -> AsyncStream<String> {
+        let engineID = descriptor.id
+        let home = homeDirectory
+
+        return AsyncStream { continuation in
+            let task = Task.detached(priority: .userInitiated) {
+                func emit(_ line: String, stream: EngineLogEntry.StreamKind = .stdout) async {
+                    continuation.yield(line)
+                    await self.appendLog(EngineLogEntry(engineID: engineID, stream: stream, line: line))
+                }
+
+                await emit("Checking latest ashhart/TensorFold release on GitHub…", stream: .system)
+
+                do {
+                    guard let apiURL = URL(string: "https://api.github.com/repos/ashhart/TensorFold/releases/latest") else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Invalid TensorFold releases URL")
+                    }
+                    var req = URLRequest(url: apiURL)
+                    req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                    req.setValue("MaiaChat-macOS", forHTTPHeaderField: "User-Agent")
+                    req.timeoutInterval = 20
+
+                    let (data, response) = try await URLSession.shared.data(for: req)
+                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                          let rel = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let assets = rel["assets"] as? [[String: Any]] else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Could not query GitHub releases for ashhart/TensorFold")
+                    }
+
+                    let tag = (rel["tag_name"] as? String) ?? "latest"
+                    let cleanVer = LocalEngineScanner.parseVersion(from: tag) ?? tag
+                    #if arch(arm64)
+                    let isARM64 = true
+                    #else
+                    let isARM64 = false
+                    #endif
+                    guard let asset = Self.selectTensorFoldArchiveAsset(from: assets, isARM64: isARM64) else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "No macOS archive found in TensorFold \(tag)")
+                    }
+
+                    await emit("Found TensorFold \(tag) — downloading \(asset.name)…")
+
+                    let workDir = FileManager.default.temporaryDirectory
+                        .appending(path: "maia-tensorfold-update-\(UUID().uuidString)", directoryHint: .isDirectory)
+                    try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+                    defer { try? FileManager.default.removeItem(at: workDir) }
+
+                    let tgzURL = workDir.appending(path: asset.name)
+                    let dl = Self.runSyncProcess(
+                        executable: "/usr/bin/curl",
+                        arguments: ["-fSL", "--retry", "2", "-o", tgzURL.path, asset.downloadURL.absoluteString]
+                    )
+                    guard dl.code == 0 else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Download failed: \(dl.stderr)")
+                    }
+
+                    if let shaURL = asset.sha256URL {
+                        let shaFile = workDir.appending(path: asset.name + ".sha256")
+                        let dlSha = Self.runSyncProcess(
+                            executable: "/usr/bin/curl",
+                            arguments: ["-fSL", "-o", shaFile.path, shaURL.absoluteString]
+                        )
+                        if dlSha.code == 0,
+                           let expectedRaw = try? String(contentsOf: shaFile, encoding: .utf8),
+                           let expectedHash = expectedRaw.split(whereSeparator: \.isWhitespace).first.map(String.init)?.lowercased() {
+                            let actualOut = Self.runSyncProcess(executable: "/usr/bin/shasum", arguments: ["-a", "256", tgzURL.path])
+                            let actualHash = actualOut.stdout.split(whereSeparator: \.isWhitespace).first.map(String.init)?.lowercased()
+                            guard actualHash == expectedHash else {
+                                throw EngineControllerError.processLaunchFailed(engineID, "SHA-256 mismatch for \(asset.name)")
+                            }
+                            await emit("SHA-256 verified (\(expectedHash.prefix(12))…).")
+                        }
+                    }
+
+                    let extractDir = workDir.appending(path: "extracted", directoryHint: .isDirectory)
+                    try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+                    let untar = Self.runSyncProcess(
+                        executable: "/usr/bin/tar",
+                        arguments: ["-xzf", tgzURL.path, "-C", extractDir.path]
+                    )
+                    guard untar.code == 0 else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Extraction failed: \(untar.stderr)")
+                    }
+
+                    let fm = FileManager.default
+                    let extractedChildren = (try? fm.contentsOfDirectory(at: extractDir, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+                    let sourceRoot = extractedChildren.first(where: {
+                        (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    }) ?? extractDir
+
+                    let optDir = home.appending(path: ".local/opt", directoryHint: .isDirectory)
+                    let binDir = home.appending(path: ".local/bin", directoryHint: .isDirectory)
+                    try fm.createDirectory(at: optDir, withIntermediateDirectories: true)
+                    try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+
+                    let destRoot = optDir.appending(path: "tensorfold-\(cleanVer)", directoryHint: .isDirectory)
+                    if fm.fileExists(atPath: destRoot.path) {
+                        try fm.removeItem(at: destRoot)
+                    }
+                    let cp = Self.runSyncProcess(executable: "/usr/bin/ditto", arguments: [sourceRoot.path, destRoot.path])
+                    guard cp.code == 0 else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Could not install into \(destRoot.path): \(cp.stderr)")
+                    }
+
+                    let candidateBinaries = [
+                        destRoot.appending(path: "bin/tensorfold-native"),
+                        destRoot.appending(path: "bin/tensorfold"),
+                        destRoot.appending(path: "tensorfold-native"),
+                        destRoot.appending(path: "tensorfold"),
+                    ]
+                    guard let binary = candidateBinaries.first(where: { fm.isExecutableFile(atPath: $0.path) }) else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "No executable tensorfold binary found inside archive")
+                    }
+
+                    let symlinkURL = binDir.appending(path: "tensorfold")
+                    if fm.fileExists(atPath: symlinkURL.path) || (try? fm.attributesOfItem(atPath: symlinkURL.path)) != nil {
+                        try? fm.removeItem(at: symlinkURL)
+                    }
+                    try fm.createSymbolicLink(at: symlinkURL, withDestinationURL: binary)
+
+                    let verCheck = Self.runSyncProcess(executable: symlinkURL.path, arguments: ["--version"])
+                    let verText = verCheck.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                    await emit("Installed \(symlinkURL.path) -> \(binary.path)")
+                    if !verText.isEmpty {
+                        await emit("Verified: \(verText)")
+                    }
+                    await emit("Updating finished cleanly (exit 0).", stream: .system)
+                } catch {
+                    await emit("Update failed: \(error.localizedDescription)", stream: .stderr)
+                }
+                continuation.finish()
+            }
+
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    private func runOllamaUpdate(descriptor: EngineDescriptor) -> AsyncStream<String> {
+        let brewPath = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew")
+            ? "/opt/homebrew/bin/brew"
+            : "/usr/local/bin/brew"
+        if FileManager.default.isExecutableFile(atPath: brewPath) {
+            let caskCheck = Self.runSyncProcess(executable: brewPath, arguments: ["list", "--cask", "ollama"])
+            if caskCheck.code == 0 {
+                return streamLifecycleShellCommand("brew upgrade --cask ollama", verb: "Updating", descriptor: descriptor)
+            }
+            let formulaCheck = Self.runSyncProcess(executable: brewPath, arguments: ["list", "--formula", "ollama"])
+            if formulaCheck.code == 0 {
+                return streamLifecycleShellCommand("brew upgrade ollama", verb: "Updating", descriptor: descriptor)
+            }
+        }
+
+        let engineID = descriptor.id
+        let home = homeDirectory
+        return AsyncStream { continuation in
+            let task = Task.detached(priority: .userInitiated) {
+                func emit(_ line: String, stream: EngineLogEntry.StreamKind = .stdout) async {
+                    continuation.yield(line)
+                    await self.appendLog(EngineLogEntry(engineID: engineID, stream: stream, line: line))
+                }
+                do {
+                    await emit("Downloading latest Ollama for macOS…", stream: .system)
+                    let workDir = FileManager.default.temporaryDirectory
+                        .appending(path: "maia-ollama-update-\(UUID().uuidString)", directoryHint: .isDirectory)
+                    try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+                    defer { try? FileManager.default.removeItem(at: workDir) }
+
+                    let zipURL = workDir.appending(path: "Ollama-darwin.zip")
+                    let dl = Self.runSyncProcess(
+                        executable: "/usr/bin/curl",
+                        arguments: ["-fSL", "--retry", "2", "-o", zipURL.path, "https://ollama.com/download/Ollama-darwin.zip"]
+                    )
+                    guard dl.code == 0 else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Download failed: \(dl.stderr)")
+                    }
+                    let unpackDir = workDir.appending(path: "unpacked", directoryHint: .isDirectory)
+                    try FileManager.default.createDirectory(at: unpackDir, withIntermediateDirectories: true)
+                    let unzip = Self.runSyncProcess(executable: "/usr/bin/ditto", arguments: ["-x", "-k", zipURL.path, unpackDir.path])
+                    guard unzip.code == 0 else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Unzip failed: \(unzip.stderr)")
+                    }
+                    let sourceApp = unpackDir.appending(path: "Ollama.app", directoryHint: .isDirectory)
+                    guard FileManager.default.fileExists(atPath: sourceApp.path) else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Ollama.app not found in downloaded archive")
+                    }
+
+                    let wasRunning = Self.isProcessRunning(exactName: "Ollama") || Self.isProcessRunning(exactName: "ollama")
+                    if wasRunning {
+                        await emit("Stopping running Ollama before replacing app bundle…")
+                        _ = Self.runSyncProcess(executable: "/usr/bin/osascript", arguments: ["-e", #"tell application "Ollama" to quit"#])
+                        try? await Task.sleep(for: .seconds(1))
+                    }
+
+                    let targetAppsDir = FileManager.default.isWritableFile(atPath: "/Applications")
+                        ? URL(fileURLWithPath: "/Applications", isDirectory: true)
+                        : home.appending(path: "Applications", directoryHint: .isDirectory)
+                    let targetApp = targetAppsDir.appending(path: "Ollama.app", directoryHint: .isDirectory)
+                    let stagingApp = targetAppsDir.appending(path: ".Ollama.app.staging-\(UUID().uuidString)", directoryHint: .isDirectory)
+                    let backupApp = targetAppsDir.appending(path: ".Ollama.app.backup-\(UUID().uuidString)", directoryHint: .isDirectory)
+                    defer { try? FileManager.default.removeItem(at: stagingApp) }
+
+                    let cp = Self.runSyncProcess(executable: "/usr/bin/ditto", arguments: [sourceApp.path, stagingApp.path])
+                    guard cp.code == 0 else {
+                        throw EngineControllerError.processLaunchFailed(engineID, "Failed to copy Ollama.app: \(cp.stderr)")
+                    }
+                    let fm = FileManager.default
+                    let hadExisting = fm.fileExists(atPath: targetApp.path)
+                    do {
+                        if hadExisting { try fm.moveItem(at: targetApp, to: backupApp) }
+                        try fm.moveItem(at: stagingApp, to: targetApp)
+                        if hadExisting { try? fm.removeItem(at: backupApp) }
+                    } catch {
+                        if hadExisting && !fm.fileExists(atPath: targetApp.path) && fm.fileExists(atPath: backupApp.path) {
+                            try? fm.moveItem(at: backupApp, to: targetApp)
+                        }
+                        throw error
+                    }
+                    if wasRunning {
+                        await emit("Relaunching Ollama…")
+                        _ = Self.runSyncProcess(executable: "/usr/bin/open", arguments: ["-g", "-a", targetApp.path])
+                    }
+                    await emit("Updating finished cleanly (exit 0).", stream: .system)
+                } catch {
+                    await emit("Update failed: \(error.localizedDescription)", stream: .stderr)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private static func runSyncProcess(executable: String, arguments: [String]) -> (code: Int32, stdout: String, stderr: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: executable)
+        p.arguments = arguments
+        p.standardInput = FileHandle.nullDevice
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        do {
+            try p.run()
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return (
+                p.terminationStatus,
+                String(decoding: outData, as: UTF8.self),
+                String(decoding: errData, as: UTF8.self)
+            )
+        } catch {
+            return (-1, "", error.localizedDescription)
+        }
+    }
+
+    private static func isProcessRunning(exactName: String) -> Bool {
+        runSyncProcess(executable: "/usr/bin/pgrep", arguments: ["-x", exactName]).code == 0
+    }
+
+    private static func parseHdiutilMountPoint(from plistXML: String) -> String? {
+        guard let data = plistXML.data(using: .utf8),
+              let root = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let entities = root["system-entities"] as? [[String: Any]] else {
+            return nil
+        }
+        for entity in entities {
+            if let mp = entity["mount-point"] as? String, !mp.isEmpty {
+                return mp
+            }
+        }
+        return nil
     }
 
     /// Runs 1-click installation for an engine using its `installCommand`, streaming live output lines.
@@ -1361,6 +1907,7 @@ public actor LocalEngineController {
     ) -> AsyncStream<String> {
         let engineID = descriptor.id
         let home = homeDirectory.path
+        let isBrowserOnly = Self.isBrowserOnlyCommand(command)
 
         return AsyncStream { continuation in
             let task = Task.detached(priority: .userInitiated) {
@@ -1371,7 +1918,20 @@ public actor LocalEngineController {
                 process.executableURL = URL(fileURLWithPath: "/bin/zsh")
                 process.arguments = ["-lc", command]
                 var env = ProcessInfo.processInfo.environment
-                env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(home)/.local/bin:\(home)/.omlx/bin:\(home)/.lmstudio/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+                let extraPaths = [
+                    "/opt/homebrew/bin",
+                    "/usr/local/bin",
+                    "\(home)/.local/bin",
+                    "\(home)/.omlx/bin",
+                    "\(home)/.lmstudio/bin",
+                    "\(home)/.magnitude/cli/current",
+                    "\(home)/.unsloth/studio/unsloth_studio/bin",
+                    "\(home)/.local/share/strata/terminal/current/bin",
+                ].joined(separator: ":")
+                env["PATH"] = extraPaths + ":" + (env["PATH"] ?? "/usr/bin:/bin")
+                if command.contains("brew ") {
+                    env.removeValue(forKey: "HOMEBREW_NO_AUTO_UPDATE")
+                }
                 process.environment = env
 
                 let pipe = Pipe()
@@ -1410,9 +1970,14 @@ public actor LocalEngineController {
                             await self.appendLog(EngineLogEntry(engineID: engineID, stream: .stdout, line: clean))
                         }
                     }
-                    let summary = process.terminationStatus == 0
-                        ? "\(verb) finished cleanly (exit 0)."
-                        : "\(verb) exited with status \(process.terminationStatus)."
+                    let summary: String
+                    if process.terminationStatus != 0 {
+                        summary = "\(verb) exited with status \(process.terminationStatus)."
+                    } else if isBrowserOnly {
+                        summary = "Opened external release page — complete installation manually, then click Rescan."
+                    } else {
+                        summary = "\(verb) finished cleanly (exit 0)."
+                    }
                     continuation.yield(summary)
                     await self.appendLog(EngineLogEntry(engineID: engineID, stream: .system, line: summary))
                 } catch {

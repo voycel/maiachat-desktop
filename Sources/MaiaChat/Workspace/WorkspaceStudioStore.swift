@@ -1630,23 +1630,26 @@ final class WorkspaceStudioStore {
     }
 
     func pickWorkspaceFolder(onOpened: ((URL) -> Void)? = nil) {
-        let panel = NSOpenPanel()
-        panel.title = "Open Workspace Folder"
-        panel.prompt = "Open Folder"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
+        let initial: URL
         if let current = workspaceURL, !WorkspaceManager.isInternalAgentDirectory(current.path) {
-            panel.directoryURL = current.deletingLastPathComponent()
+            initial = current.deletingLastPathComponent()
         } else {
-            panel.directoryURL = WorkspaceManager.defaultProjectsParentURL
+            initial = WorkspaceManager.defaultProjectsParentURL
         }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let standardized = url.standardizedFileURL
-        Task {
-            await openWorkspace(standardized)
-            onOpened?(standardized)
+        PanelPresenter.open(
+            title: "Open Workspace Folder",
+            prompt: "Open Folder",
+            initialDirectory: initial,
+            canChooseFiles: false,
+            canChooseDirectories: true,
+            allowsMultipleSelection: false,
+            canCreateDirectories: true
+        ) { [weak self] standardized in
+            guard let self else { return }
+            Task {
+                await self.openWorkspace(standardized)
+                onOpened?(standardized)
+            }
         }
     }
 

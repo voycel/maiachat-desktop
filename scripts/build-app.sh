@@ -4,8 +4,8 @@
 # Local builds use ad hoc signing. Distribution requires an explicit Developer ID and separate notarisation.
 set -euo pipefail
 
-version=${1:-2.3.12}
-build=${2:-28}
+version=${1:-2.3.13}
+build=${2:-29}
 root=${0:A:h:h}
 dist=$root/dist
 app=$dist/MaiaChat.app

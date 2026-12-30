@@ -360,18 +360,21 @@ import UniformTypeIdentifiers
     }
 
     func pickModel() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = false
-        panel.allowedContentTypes = [.folder] + MediaModelScanner.driveExtensions.compactMap { UTType(filenameExtension: $0) }
-        panel.prompt = "Select Model"
-        panel.message = "Choose a model folder or weight file. MaiaChat reads it in place."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let entry = registry.register(url, hint: tab == .video ? .video : .image)
-        registrations = registry.entries
-        scan(selecting: entry)
+        let allowed: [UTType] = [.folder] + MediaModelScanner.driveExtensions.compactMap { UTType(filenameExtension: $0) }
+        PanelPresenter.open(
+            message: "Choose a model folder or weight file. MaiaChat reads it in place.",
+            prompt: "Select Model",
+            canChooseFiles: true,
+            canChooseDirectories: true,
+            allowsMultipleSelection: false,
+            canCreateDirectories: false,
+            allowedContentTypes: allowed
+        ) { [weak self] url in
+            guard let self else { return }
+            let entry = self.registry.register(url, hint: self.tab == .video ? .video : .image)
+            self.registrations = self.registry.entries
+            self.scan(selecting: entry)
+        }
     }
 
     func forget(_ entry: DriveModel) {
@@ -767,13 +770,17 @@ import UniformTypeIdentifiers
     }
 
     func addFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.prompt = "Add folder"
-        guard panel.runModal() == .OK, let url = panel.url, !extra.contains(url.path) else { return }
-        extra.append(url.path)
-        saveFolders()
+        PanelPresenter.open(
+            prompt: "Add folder",
+            canChooseFiles: false,
+            canChooseDirectories: true,
+            allowsMultipleSelection: false,
+            canCreateDirectories: true
+        ) { [weak self] url in
+            guard let self, !self.extra.contains(url.path) else { return }
+            self.extra.append(url.path)
+            self.saveFolders()
+        }
     }
 
     func checkUpdates() {

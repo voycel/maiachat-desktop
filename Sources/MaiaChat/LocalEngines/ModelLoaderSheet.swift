@@ -386,15 +386,15 @@ struct ModelLoaderSheet: View {
     }
 
     private func pickPLEShardFile() {
-        let panel = NSOpenPanel()
-        panel.title = "Select Engram / PLE GGUF Shard"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        if let model = selectedModel {
-            panel.directoryURL = URL(fileURLWithPath: model.path).deletingLastPathComponent()
-        }
-        if panel.runModal() == .OK, let url = panel.url {
+        let initial = selectedModel.map { URL(fileURLWithPath: $0.path).deletingLastPathComponent() }
+        PanelPresenter.open(
+            title: "Select Engram / PLE GGUF Shard",
+            initialDirectory: initial,
+            canChooseFiles: true,
+            canChooseDirectories: false,
+            allowsMultipleSelection: false,
+            canCreateDirectories: false
+        ) { url in
             pleShardPath = url.path
         }
     }

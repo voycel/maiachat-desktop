@@ -604,15 +604,21 @@ final class LocalEngineStore {
             for await line in stream {
                 if Task.isCancelled { break }
                 self.actionLog?.lines.append(line)
-                if line.contains("exited with status") || line.contains("launch error") {
+                if line.contains("exited with status")
+                    || line.contains("launch error")
+                    || line.hasPrefix("Update failed:") {
                     succeeded = false
                 }
             }
             self.actionLog?.isRunning = false
             self.actionLog?.finishedSuccessfully = succeeded
             self.busyEngineIDs.remove(descriptor.id)
+            await self.updateChecker.clearCache()
             await self.rescan()
             await self.checkUpdates(forceRefresh: true)
+            if succeeded, let updated = self.engines.first(where: { $0.id == descriptor.id })?.installedVersion {
+                self.notice = "\(descriptor.displayName) updated to v\(updated)"
+            }
         }
     }
 

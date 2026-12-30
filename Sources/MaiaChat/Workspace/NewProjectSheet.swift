@@ -16,7 +16,7 @@ struct NewProjectSheet: View {
 
     @ViewState private var target: StudioExecutionTarget = .thisMac
     @ViewState private var projectName = ""
-    @ViewState private var parentDirectory: URL = WorkspaceManager.defaultProjectsParentURL
+    @ViewState private var parentDirectoryPath: String = WorkspaceManager.defaultProjectsParentURL.path
     @ViewState private var initializeGit = true
     @ViewState private var gitRepoURL = ""
     @ViewState private var busy = false
@@ -41,11 +41,25 @@ struct NewProjectSheet: View {
         !trimmedName.isEmpty
     }
 
+    private var resolvedParentDirectory: URL {
+        let trimmed = parentDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return WorkspaceManager.defaultProjectsParentURL }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+    }
+
+    private var isParentDirectoryValid: Bool {
+        let trimmed = parentDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\0") else { return false }
+        let resolved = resolvedParentDirectory
+        return !WorkspaceManager.isInternalAgentDirectory(resolved.path)
+    }
+
     private var canCreate: Bool {
         guard !busy else { return false }
         switch target {
         case .thisMac:
-            return isLocalNameValid
+            return isLocalNameValid && isParentDirectoryValid
         case .maiaCloud:
             return isCloudNameValid && app.signedIn
         }
@@ -53,7 +67,7 @@ struct NewProjectSheet: View {
 
     private var previewURL: URL {
         let leaf = isLocalNameValid ? trimmedName : "my-project"
-        return parentDirectory.appending(path: leaf, directoryHint: .isDirectory).standardizedFileURL
+        return resolvedParentDirectory.appending(path: leaf, directoryHint: .isDirectory).standardizedFileURL
     }
 
     private var cloudWorkspacePreview: String {
@@ -230,24 +244,33 @@ struct NewProjectSheet: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.textSecondary)
             HStack(spacing: Theme.space2) {
-                HStack(spacing: 6) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textMuted)
-                    Text(app.redactedPath(parentDirectory.path))
+                if app.recordingMode || app.broadcastCleanMode {
+                    HStack(spacing: 6) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textMuted)
+                        Text(app.redactedPath(resolvedParentDirectory.path))
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Theme.raisedBackground, in: RoundedRectangle(cornerRadius: Theme.chipRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.chipRadius)
+                            .strokeBorder(Theme.hairline, lineWidth: 1)
+                    )
+                } else {
+                    TextField("~/Desktop", text: $parentDirectoryPath)
+                        .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                    Spacer(minLength: 0)
+                        .onSubmit {
+                            if canCreate { create() }
+                        }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Theme.raisedBackground, in: RoundedRectangle(cornerRadius: Theme.chipRadius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.chipRadius)
-                        .strokeBorder(Theme.hairline, lineWidth: 1)
-                )
 
                 Button("Choose…") { pickParentFolder() }
                     .buttonStyle(.bordered)
@@ -372,19 +395,21 @@ struct NewProjectSheet: View {
     }
 
     private func pickParentFolder() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose Parent Folder"
-        panel.prompt = "Select"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
-        panel.directoryURL = WorkspaceManager.isInternalAgentDirectory(parentDirectory.path)
+        let initial = WorkspaceManager.isInternalAgentDirectory(resolvedParentDirectory.path)
             ? WorkspaceManager.defaultProjectsParentURL
-            : parentDirectory
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        if !WorkspaceManager.isInternalAgentDirectory(url.path) {
-            parentDirectory = url.standardizedFileURL
+            : resolvedParentDirectory
+        PanelPresenter.open(
+            title: "Choose Parent Folder",
+            prompt: "Select",
+            initialDirectory: initial,
+            canChooseFiles: false,
+            canChooseDirectories: true,
+            allowsMultipleSelection: false,
+            canCreateDirectories: true
+        ) { url in
+            if !WorkspaceManager.isInternalAgentDirectory(url.path) {
+                parentDirectoryPath = url.standardizedFileURL.path
+            }
         }
     }
 
@@ -395,7 +420,7 @@ struct NewProjectSheet: View {
         let name = trimmedName
         switch target {
         case .thisMac:
-            let parent = parentDirectory
+            let parent = resolvedParentDirectory
             let initGit = initializeGit
             Task {
                 do {

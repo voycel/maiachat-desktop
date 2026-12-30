@@ -4,6 +4,17 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.13] - 2026-12-30 (Build 29)
+
+### Fixed
+- **Non-Blocking Folder & File Pickers Across Sheets and Main Windows (`PanelPresenter`, `NewProjectSheet`, `WorkspaceStudioStore`, `WorkspaceStudioView`, `PluginsSettingsTab`, `ScheduledTasksView`, `ModelLoaderSheet`, `HarnessView`, `MediaStudioStore`, `MediaStudioView`, `VideoEditor`):**
+  - Replaced all synchronous `NSOpenPanel.runModal()` calls with centralized asynchronous `@MainActor` `PanelPresenter.open(...)` using `beginSheetModal(for:)` on top-level windows and non-blocking `begin(_:)` when already inside a SwiftUI `.sheet` (such as **New Project**), eliminating nested modal runloop hangs and beachballs when clicking **Choose…**, **Open Existing Folder…**, or **Open Folder…**.
+  - Added launch-time bundle fingerprint tracking (`PanelPresenter.recordLaunchBundleFingerprint()`) so if `/Applications/MaiaChat.app` is replaced on disk while an older window stays open, MaiaChat detects the stale bundle immediately and offers a 1-click **Relaunch Now** prompt instead of hanging macOS's `openAndSavePanelService` XPC broker.
+  - Made the **Parent folder** path field directly editable (with `~` expansion) in **New Project** alongside the async **Choose…** picker.
+- **Automated 1-Click Local Engine Updates for oMLX, TensorFold, Ollama & CLI Engines (`LocalEngineController`, `LocalEngineScanner`, `EngineDescriptor`, `LocalEngineStore`):**
+  - Replaced browser-only `open https://...` stubs for **oMLX** and **TensorFold** (and `open -a Ollama` for **Ollama**) with real native updaters: **oMLX** now fetches the matching macOS `.dmg` (macOS 26/27 vs macOS 15 Sequoia) from `jundot/omlx`, gracefully stops running `oMLX`, atomically swaps `/Applications/oMLX.app` with rollback protection, and relaunches; **TensorFold** downloads the `macos-arm64.tar.gz` release, verifies `.sha256`, installs into `~/.local/opt/tensorfold-<ver>/`, and atomically updates `~/.local/bin/tensorfold`; **Ollama** upgrades via Homebrew if brew-managed or atomically updates `/Applications/Ollama.app`.
+  - Added `~/.magnitude/cli/current`, `~/.unsloth/studio/unsloth_studio/bin`, and `~/.local/share/strata/terminal/current/bin` to the updater `PATH`, cleared `HOMEBREW_NO_AUTO_UPDATE` for Homebrew upgrades, fixed dot-separated prerelease version parsing (e.g. `v0.8.10.dev2`), cleared the update checker cache immediately after updates finish, and stopped falsely reporting `"Updating finished cleanly (exit 0)."` for browser-only links.
+
 ## [2.3.12] - 2026-12-29 (Build 28)
 
 ### Added

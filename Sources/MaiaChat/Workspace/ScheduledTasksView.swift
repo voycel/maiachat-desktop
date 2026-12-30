@@ -680,12 +680,13 @@ private struct ScheduledTaskEditorSheet: View {
     }
 
     private func pickWorkspaceFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Select"
-        if panel.runModal() == .OK, let url = panel.url {
+        PanelPresenter.open(
+            prompt: "Select",
+            canChooseFiles: false,
+            canChooseDirectories: true,
+            allowsMultipleSelection: false,
+            canCreateDirectories: true
+        ) { url in
             workspacePath = url.path
         }
     }

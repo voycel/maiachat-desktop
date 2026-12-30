@@ -412,17 +412,19 @@ struct PluginsSettingsTab: View {
     }
 
     private func chooseLocalPluginFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Inspect Plugin"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            pendingTrustPreview = try app.pluginManager.inspectPluginDirectory(url, sourceLabel: url.lastPathComponent)
-            errorBanner = nil
-        } catch {
-            errorBanner = error.localizedDescription
+        PanelPresenter.open(
+            prompt: "Inspect Plugin",
+            canChooseFiles: false,
+            canChooseDirectories: true,
+            allowsMultipleSelection: false,
+            canCreateDirectories: false
+        ) { url in
+            do {
+                pendingTrustPreview = try app.pluginManager.inspectPluginDirectory(url, sourceLabel: url.lastPathComponent)
+                errorBanner = nil
+            } catch {
+                errorBanner = error.localizedDescription
+            }
         }
     }
 
