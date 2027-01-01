@@ -70,7 +70,6 @@ struct LoadedModelsPopover: View {
         let barColor: Color = mem.utilizationFraction >= 0.88
             ? Theme.danger
             : (mem.utilizationFraction >= 0.72 ? Theme.working : Theme.accent)
-        let loadedCount = engineStore.totalLoadedLocalModelCount
         let isEjectingAny = !engineStore.unloadingModelKeys.isEmpty
         let engineModelBytes = engineStore.reportedEngineModelMemoryBytes
 
@@ -97,7 +96,7 @@ struct LoadedModelsPopover: View {
                 .foregroundStyle(Theme.textSecondary)
                 .help("Refresh live engines and memory")
 
-                if loadedCount > 0 {
+                if !loadedItems.isEmpty {
                     Button {
                         Task { await engineStore.unloadAllModels() }
                     } label: {
@@ -108,14 +107,14 @@ struct LoadedModelsPopover: View {
                                 Image(systemName: "eject.fill")
                                     .font(.system(size: 10))
                             }
-                            Text(loadedCount > 1 ? "Eject All" : "Eject")
+                            Text(loadedItems.count > 1 ? "Eject All" : "Eject")
                                 .font(.system(size: 11, weight: .medium))
                         }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .disabled(isEjectingAny)
-                    .help("Eject all loaded local models to immediately free unified memory")
+                    .help("Eject all loaded or loading local models to immediately free unified memory")
                 }
             }
 
@@ -267,26 +266,26 @@ struct LoadedModelsPopover: View {
 
             Spacer(minLength: 4)
 
-            if !item.isLoading {
-                Button {
-                    Task { await engineStore.unloadModel(item.modelID, on: item.engine.id) }
-                } label: {
-                    HStack(spacing: 4) {
-                        if isUnloading {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "eject.fill")
-                                .font(.system(size: 10))
-                        }
-                        Text(isUnloading ? "Ejecting" : "Eject")
-                            .font(.system(size: 11, weight: .medium))
+            Button {
+                Task { await engineStore.unloadModel(item.modelID, on: item.engine.id) }
+            } label: {
+                HStack(spacing: 4) {
+                    if isUnloading {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "eject.fill")
+                            .font(.system(size: 10))
                     }
+                    Text(isUnloading ? "Ejecting" : (item.isLoading ? "Abort" : "Eject"))
+                        .font(.system(size: 11, weight: .medium))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isUnloading)
-                .help("Eject \(item.modelID) from \(item.engine.descriptor.displayName) to free RAM")
             }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isUnloading)
+            .help(item.isLoading
+                ? "Abort loading \(item.modelID) on \(item.engine.descriptor.displayName)"
+                : "Eject \(item.modelID) from \(item.engine.descriptor.displayName) to free RAM")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

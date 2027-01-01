@@ -4,6 +4,18 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.15] - 2027-01-01 (Build 31)
+
+### Fixed
+- **Prevented Surprise Background Cold-Loading of Huge Unloaded Local Models (`LocalEngineController`, `LocalEngineStore`, `ArchonStore`, `WorkspaceStudioStore`, `WorkspaceStudioStore+Archon`, `ColabStore`, `NOCAStore`):**
+  - Added strict resident-only route resolution (`LocalEngineController.loadedChatModelID` / `preferredLoadedLocalRoutes` and `LocalEngineStore.liveEnginesWithLoadedChatModels`) so background automation (Archon Tier-1 triage, Tier-2 fallback, session compaction, and Colab idle advisor) **only** reuses already-loaded local models (ordered lightest footprint first) and never picks an unloaded model from an idle multi-model daemon like `oMLX` (preventing unsolicited 100+ GB cold-loads on top of an active model).
+- **Fixed Eject Button for Externally Launched Single-Model Servers & Mid-Load Aborts (`LocalEngineController`, `LocalEngineStore`, `LoadedModelsPopover`):**
+  - Updated `LocalEngineController.stopEngine(_:)` so clicking **Eject** on an externally started single-model server (such as `llama-server` on `:8080`, `mlx-serve`, `splash`, `tensorfold`, `sushi`, `qwg`, or `dankattn`) locates the listening PID on that port, verifies the binary name matches the engine, gracefully terminates it (`SIGTERM` → 3 s drain → `SIGKILL`), and raises an explicit error in `unloadModel(_:on:)` if the process could not be stopped instead of silently reporting success.
+  - Added **Abort** / **Eject** support for in-flight `loadingModelIDs` in `LoadedModelsPopover`, `LocalEngineStore.unloadAllModels()`, and `LocalEngineController.releaseCompetingGPUSlots(except:)`.
+- **Agnes 3.1 Pro Thinking Compatibility & PLE CPU Offload (`LocalDirectClient`, `LocalEngineController`, `EngineDescriptor`):**
+  - Normalized `reasoning_effort` (`high` / `max` → `xhigh`) for `agnes` checkpoints whose Jinja template strictly accepts `low`, `medium`, or `xhigh`, plus added automatic one-shot HTTP 400 recovery (`supportedReasoningEffortFallback`) for any local server advertising supported effort levels.
+  - Automatically passes `-ot per_layer_token_embd.weight=CPU` whenever `llama-server` launches with `--ple` (keeping massive 51B PLE n-gram tables in host mmap instead of GPU wired RAM) and configures Agnes models with `131072` context and F16/auto KV cache by default.
+
 ## [2.3.14] - 2027-01-01 (Build 30)
 
 ### Fixed

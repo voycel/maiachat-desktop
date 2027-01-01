@@ -3189,11 +3189,10 @@ final class WorkspaceStudioStore {
                let resolved = try? await resolveEndpoint(for: primary, app: app) {
                 return resolved
             }
-            if let liveLocal = app.engineStore.liveEngines.first {
-                let modelID = app.engineStore.defaultModelID(for: liveLocal)
+            if let loaded = app.engineStore.liveEnginesWithLoadedChatModels.first {
                 return LocalEndpointConfig(
-                    engine: liveLocal,
-                    modelID: modelID,
+                    engine: loaded.engine,
+                    modelID: loaded.modelID,
                     preferAnthropicDialect: false,
                     thinkingEffort: .off
                 )
@@ -3808,6 +3807,9 @@ final class WorkspaceStudioStore {
                 ? selectedModelID!
                 : engineStore.defaultModelID(for: status)
             return .localEngine(engineID: engineID, modelID: modelID)
+        }
+        if let loaded = engineStore.liveEnginesWithLoadedChatModels.first {
+            return .localEngine(engineID: loaded.engine.id, modelID: loaded.modelID)
         }
         if let live = engineStore.liveEngines.first {
             return .localEngine(engineID: live.id, modelID: engineStore.defaultModelID(for: live))

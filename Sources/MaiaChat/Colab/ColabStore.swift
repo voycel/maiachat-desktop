@@ -625,16 +625,15 @@ final class ColabStore {
     private func runLocalSmallModelAdvisorCheck() async {
         guard !lastAdvisorCheckInProgress,
               let app,
-              let liveLocal = app.engineStore.liveEngines.first else {
+              let loaded = app.engineStore.liveEnginesWithLoadedChatModels.first else {
             return
         }
         lastAdvisorCheckInProgress = true
         defer { lastAdvisorCheckInProgress = false }
 
-        let modelID = app.engineStore.defaultModelID(for: liveLocal)
         let endpoint = LocalEndpointConfig(
-            engine: liveLocal,
-            modelID: modelID,
+            engine: loaded.engine,
+            modelID: loaded.modelID,
             preferAnthropicDialect: false,
             thinkingEffort: .off
         )
@@ -663,7 +662,7 @@ final class ColabStore {
                     reply += delta
                 }
             }
-            let label = "\(liveLocal.descriptor.displayName) · \(modelID)"
+            let label = "\(loaded.engine.descriptor.displayName) · \(loaded.modelID)"
             if let verdict = ColabIdleWatchdog.parseAdvisorResponse(reply, modelLabel: label) {
                 watchdog.applyAdvisorVerdict(verdict)
             }

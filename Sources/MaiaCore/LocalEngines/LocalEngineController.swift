@@ -229,6 +229,7 @@ public enum EngineControllerError: LocalizedError, Sendable {
     case binaryNotInstalled(EngineID)
     case modelRequired(EngineID)
     case processLaunchFailed(EngineID, String)
+    case unloadFailed(EngineID, String)
     case httpError(EngineID, Int, String)
     case cliNotInstalled(ExternalCodingCLI)
     case terminalLaunchFailed(String)
@@ -241,6 +242,8 @@ public enum EngineControllerError: LocalizedError, Sendable {
             return "\(EngineDescriptor.descriptor(for: id).displayName) requires selecting a model before starting."
         case .processLaunchFailed(let id, let reason):
             return "Failed to start \(EngineDescriptor.descriptor(for: id).displayName): \(reason)"
+        case .unloadFailed(let id, let reason):
+            return "Failed to eject \(EngineDescriptor.descriptor(for: id).displayName): \(reason)"
         case .httpError(let id, let status, let message):
             return "\(EngineDescriptor.descriptor(for: id).displayName) returned HTTP \(status): \(message)"
         case .cliNotInstalled(let cli):
@@ -520,14 +523,17 @@ public actor LocalEngineController {
             ]
             let lowerName = model.name.lowercased()
             let isHybridMLA = lowerName.contains("hy4") || lowerName.contains("hunyuan") || lowerName.contains("deepseek-v4")
+            let isAgnesPLE = lowerName.contains("agnes")
             if let ctx = options.explicitContextLengthFlag(for: model) {
                 args += ["-c", String(ctx)]
+            } else if isAgnesPLE {
+                args += ["-c", "131072"]
             } else if isHybridMLA {
                 args += ["-c", "65536"]
             }
             let explicitPLE = options.pleShardPath?.trimmingCharacters(in: .whitespacesAndNewlines)
             if let ple = (explicitPLE?.isEmpty == false ? explicitPLE : nil) ?? Self.findMatchingPLEPath(for: model.path) {
-                args += ["--ple", ple]
+                args += ["--ple", ple, "-ot", "per_layer_token_embd.weight=CPU"]
             }
             if let mmproj = Self.findMatchingMMProjPath(for: model.path) {
                 args += ["--mmproj", mmproj, "-b", "2048", "-ub", "2048"]
@@ -660,16 +666,131 @@ public actor LocalEngineController {
         return scored.first?.path
     }
 
+    /// Strictly returns an already-loaded chat-capable model ID, NEVER falling back to unloaded on-disk
+    /// `availableModelIDs`. Background automation (Archon triage, compaction, watchdogs) must use this so
+    /// an idle multi-model daemon like oMLX never cold-loads a huge unloaded model unexpectedly.
+    public static func loadedChatModelID(for status: EngineStatus) -> String? {
+        status.loadedModelIDs.first(where: LocalModelEntry.isChatCapableModelID)
+    }
+
+    /// Returns live local engines that currently have a chat-capable model resident in memory, ordered by
+    /// lightest known resident memory footprint first so background triage reuses an already-warm model
+    /// without ever triggering an unsolicited cold load.
+    public static func preferredLoadedLocalRoutes(from engines: [EngineStatus]) -> [(engine: EngineStatus, modelID: String)] {
+        let candidates: [(engine: EngineStatus, modelID: String, bytes: Int64)] = engines.compactMap { engine in
+            guard engine.isLive, let modelID = loadedChatModelID(for: engine) else { return nil }
+            let mem = engine.loadedMemoryBytes(for: modelID) ?? Int64.max
+            return (engine, modelID, mem)
+        }
+        return candidates
+            .sorted { lhs, rhs in
+                if lhs.bytes != rhs.bytes { return lhs.bytes < rhs.bytes }
+                return false
+            }
+            .map { ($0.engine, $0.modelID) }
+    }
+
     /// Strictly prefers an already-loaded chat-capable model over unloaded available models,
     /// skipping embedding, reranker, audio, and draft models.
     public static func preferredChatModelID(for status: EngineStatus) -> String? {
-        if let loaded = status.loadedModelIDs.first(where: LocalModelEntry.isChatCapableModelID) {
+        if let loaded = loadedChatModelID(for: status) {
             return loaded
         }
         if let available = status.availableModelIDs.first(where: LocalModelEntry.isChatCapableModelID) {
             return available
         }
         return nil
+    }
+
+    /// Verified process executable/command tokens allowed when stopping an externally launched
+    /// single-model server on its detected listening port.
+    public static func expectedProcessNames(for engineID: EngineID) -> [String] {
+        switch engineID {
+        case .llamaCpp: return ["llama-server"]
+        case .mlxServe: return ["mlx-serve", "mlx_lm"]
+        case .splash: return ["splash"]
+        case .rapidMlx: return ["vllm-mlx", "rapid-mlx", "vllm_mlx"]
+        case .tensorfold: return ["tensorfold", "tensorfold-native"]
+        case .qwegn: return ["qwg"]
+        case .sushi: return ["sushi"]
+        case .dankattn: return ["dankattn"]
+        case .unsloth: return ["unsloth"]
+        case .magnitude: return ["magnitude"]
+        case .omlx, .ollama, .lmstudio, .strata: return []
+        }
+    }
+
+    /// Checks whether a process's command/arguments match an expected external engine binary token.
+    public static func processMatchesEngine(comm: String, args: String, engineID: EngineID) -> Bool {
+        let expected = expectedProcessNames(for: engineID)
+        guard !expected.isEmpty else { return false }
+        let baseComm = URL(fileURLWithPath: comm.trimmingCharacters(in: .whitespacesAndNewlines))
+            .lastPathComponent
+            .lowercased()
+        let lowerArgs = args.lowercased()
+        return expected.contains { token in
+            baseComm == token || baseComm.hasPrefix(token) || lowerArgs.contains(token)
+        }
+    }
+
+    private static func findListeningExternalPIDs(port: Int, engineID: EngineID) -> [pid_t] {
+        let expected = expectedProcessNames(for: engineID)
+        guard !expected.isEmpty, port > 0 else { return [] }
+
+        let lsof = Process()
+        lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        lsof.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]
+        let pipe = Pipe()
+        lsof.standardOutput = pipe
+        lsof.standardError = FileHandle.nullDevice
+        guard (try? lsof.run()) != nil else { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        lsof.waitUntilExit()
+
+        let selfPID = getpid()
+        let rawPIDs = String(decoding: data, as: UTF8.self)
+            .split(whereSeparator: \.isNewline)
+            .compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
+            .filter { $0 > 1 && $0 != selfPID }
+
+        var matched: [pid_t] = []
+        for pid in rawPIDs {
+            let comm = queryProcessField(pid: pid, format: "comm=")
+            let args = queryProcessField(pid: pid, format: "args=")
+            if processMatchesEngine(comm: comm, args: args, engineID: engineID) {
+                matched.append(pid)
+            }
+        }
+        return matched
+    }
+
+    private static func queryProcessField(pid: pid_t, format: String) -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-p", String(pid), "-o", format]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        guard (try? proc.run()) != nil else { return "" }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func terminatePIDsGracefully(_ pids: [pid_t]) async {
+        for pid in pids {
+            _ = kill(pid, SIGTERM)
+        }
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            let stillAlive = pids.filter { kill($0, 0) == 0 }
+            if stillAlive.isEmpty { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        for pid in pids where kill(pid, 0) == 0 {
+            _ = kill(pid, SIGKILL)
+        }
+        try? await Task.sleep(for: .milliseconds(150))
     }
 
     /// Builds environment variables and shell launch command bridging any external CLI to a local engine.
@@ -842,20 +963,31 @@ public actor LocalEngineController {
             return
         }
 
-        // Handle externally started daemons that expose clean CLI stop commands.
+        // Handle externally started daemons that expose clean CLI stop commands,
+        // or externally launched single-model servers verified by listening port + binary name.
         let descriptor = EngineDescriptor.descriptor(for: engineID)
         let status = await scanner.scanEngine(descriptor)
-        guard let binary = status.resolvedBinaryPath else { return }
 
         switch engineID {
         case .omlx:
+            guard let binary = status.resolvedBinaryPath else { return }
             _ = await runShortCommand(EngineLaunchCommand(executable: binary, arguments: ["stop"], port: status.effectivePort), engineID: engineID)
         case .lmstudio:
+            guard let binary = status.resolvedBinaryPath else { return }
             _ = await runShortCommand(EngineLaunchCommand(executable: binary, arguments: ["server", "stop"], port: status.effectivePort), engineID: engineID)
         case .strata:
+            guard let binary = status.resolvedBinaryPath else { return }
             _ = await runShortCommand(EngineLaunchCommand(executable: binary, arguments: ["launch", "--stop"], port: status.effectivePort), engineID: engineID)
         default:
-            break
+            let externalPIDs = Self.findListeningExternalPIDs(port: status.effectivePort, engineID: engineID)
+            guard !externalPIDs.isEmpty else { return }
+            await Self.terminatePIDsGracefully(externalPIDs)
+            let pidList = externalPIDs.map(String.init).joined(separator: ", ")
+            appendLog(EngineLogEntry(
+                engineID: engineID,
+                stream: .system,
+                line: "Stopped external \(descriptor.displayName) process (PID \(pidList)) on :\(status.effectivePort)."
+            ))
         }
     }
 
@@ -940,11 +1072,11 @@ public actor LocalEngineController {
             let encoded = Self.encodePathSegment(modelID)
             let url = URL(string: "http://127.0.0.1:\(status.effectivePort)/v1/models/\(encoded)/unload")!
             try await sendJSON(method: "POST", url: url, body: nil, engineID: .omlx)
-            // oMLX unloads asynchronously after returning HTTP 200; poll /v1/models/status up to 10s
+            // oMLX unloads asynchronously after returning HTTP 200; poll /v1/models/status up to 15s
             // so large models (100+ GB) finish unwiring Metal memory before telemetry refreshes.
-            for _ in 0..<40 {
+            for _ in 0..<60 {
                 let refreshed = await scanner.scanEngine(descriptor, isManaged: managedProcesses[.omlx] != nil)
-                if !refreshed.loadedModelIDs.contains(modelID) {
+                if !refreshed.loadedModelIDs.contains(modelID) && !refreshed.loadingModelIDs.contains(modelID) {
                     break
                 }
                 try? await Task.sleep(for: .milliseconds(250))
@@ -968,6 +1100,21 @@ public actor LocalEngineController {
 
         default:
             try await stopEngine(engineID)
+            var stillLive = true
+            for _ in 0..<12 {
+                let refreshed = await scanner.scanEngine(descriptor, isManaged: managedProcesses[engineID] != nil)
+                if !refreshed.isLive {
+                    stillLive = false
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            if stillLive {
+                throw EngineControllerError.unloadFailed(
+                    engineID,
+                    "The external \(descriptor.displayName) server on :\(status.effectivePort) is still running and could not be stopped automatically."
+                )
+            }
         }
         appendLog(EngineLogEntry(engineID: engineID, stream: .system, line: "Unloaded \(modelID)."))
     }
@@ -980,13 +1127,14 @@ public actor LocalEngineController {
             try? await stopEngine(otherID)
         }
 
-        // 2. Unload any resident models from running daemon engines (oMLX, Ollama, LM Studio, Splash).
+        // 2. Unload any resident or mid-load models from running daemon engines (oMLX, Ollama, LM Studio, Splash).
         let daemonIDs: [EngineID] = [.omlx, .ollama, .lmstudio, .splash].filter { $0 != targetEngineID }
         for daemonID in daemonIDs {
             let status = await scanner.scanEngine(EngineDescriptor.descriptor(for: daemonID))
             guard status.isLive else { continue }
-            for loadedModel in status.loadedModelIDs {
-                try? await unloadModel(loadedModel, on: daemonID)
+            var seen = Set<String>()
+            for activeModel in status.loadedModelIDs + status.loadingModelIDs where seen.insert(activeModel).inserted {
+                try? await unloadModel(activeModel, on: daemonID)
             }
         }
     }

@@ -740,8 +740,8 @@ extension WorkspaceStudioStore {
             if let eng = session.engineID, let mod = session.modelID, !mod.isEmpty {
                 return .localEngine(engineID: eng, modelID: mod)
             }
-            return primaryRoute ?? app.engineStore.liveEngines.first.map {
-                .localEngine(engineID: $0.id, modelID: app.engineStore.defaultModelID(for: $0))
+            return primaryRoute ?? app.engineStore.liveEnginesWithLoadedChatModels.first.map {
+                .localEngine(engineID: $0.engine.id, modelID: $0.modelID)
             }
         }()
 

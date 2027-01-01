@@ -270,14 +270,15 @@ public struct EngineDescriptor: Identifiable, Hashable, Codable, Sendable {
 
         case .llamaCpp:
             let isHybridMLA = modelLower.contains("hy4") || modelLower.contains("hunyuan") || modelLower.contains("deepseek-v4")
+            let isAgnesPLE = modelLower.contains("agnes")
             return AccelerationOptions(
                 dflash2: false,
                 mtp: true,
                 burstEdit: false,
                 loopedT2: false,
-                contextLength: isHybridMLA ? 65_536 : AccelerationOptions.maxAvailableContext,
+                contextLength: isAgnesPLE ? 131_072 : (isHybridMLA ? 65_536 : AccelerationOptions.maxAvailableContext),
                 anePrefill: false,
-                kvQuant: isHybridMLA ? .auto : .q8,
+                kvQuant: (isHybridMLA || isAgnesPLE) ? .auto : .q8,
                 exclusiveGPUSlot: true
             )
 

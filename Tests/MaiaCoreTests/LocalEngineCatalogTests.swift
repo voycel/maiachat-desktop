@@ -879,5 +879,112 @@ struct LocalEngineCatalogTests {
             options: llamaDesc.bestSpeedOptions(for: museModel)
         )
         #expect(!museCmd.arguments.contains("--ple"))
+        #expect(!museCmd.arguments.contains("-ot"))
+
+        // PLE launch command pins the 51B n-gram table to CPU mmap so Metal GPU memory stays free.
+        let otIndex = try #require(cmd.arguments.firstIndex(of: "-ot"))
+        #expect(cmd.arguments[otIndex + 1] == "per_layer_token_embd.weight=CPU")
+    }
+
+    @Test func agnesPLEModelLaunchAndReasoningEffortNormalizationAndLoadedOnlyRouting() throws {
+        // 1. Agnes 3.1 Pro split-shard + PLE-Q8_0 + mmproj-F16 command uses 128K ctx, F16/auto KV, and CPU PLE offload.
+        let tmp = FileManager.default.temporaryDirectory.appending(path: "maia-agnes-gguf-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let aiModels = tmp.appending(path: "AI-Models", directoryHint: .isDirectory)
+        let agnesDir = aiModels.appending(path: "gguf/NikolaTuring/Agnes-3.1-Pro-MI50-GGUF", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: agnesDir, withIntermediateDirectories: true)
+
+        try Data(repeating: 1, count: 4096).write(to: agnesDir.appending(path: "Agnes-3.1-Pro-MI50-96G-IQ4_XS-00001-of-00002.gguf"))
+        try Data(repeating: 2, count: 4096).write(to: agnesDir.appending(path: "Agnes-3.1-Pro-MI50-96G-IQ4_XS-00002-of-00002.gguf"))
+        try Data(repeating: 3, count: 8192).write(to: agnesDir.appending(path: "Agnes-3.1-Pro-PLE-Q8_0.gguf"))
+        try Data(repeating: 4, count: 1024).write(to: agnesDir.appending(path: "mmproj-Agnes-3.1-Pro-F16.gguf"))
+
+        let found = LocalEngineScanner.discoverDiskModels(
+            aiModelsDirectory: aiModels,
+            externalModelsDirectory: tmp.appending(path: "External"),
+            includeExternalVolumes: false
+        )
+        #expect(found.count == 1)
+        let agnes = try #require(found.first)
+        #expect(agnes.name == "Agnes-3.1-Pro-MI50-96G-IQ4_XS")
+        #expect(agnes.sizeBytes == 8192)
+
+        let llamaDesc = EngineDescriptor.descriptor(for: .llamaCpp)
+        let opts = llamaDesc.bestSpeedOptions(for: agnes)
+        #expect(opts.contextLength == 131_072)
+        #expect(opts.kvQuant == .auto)
+
+        let cmd = try LocalEngineController.buildStartCommand(
+            for: llamaDesc,
+            binaryPath: "/Users/testuser/.local/bin/llama-server",
+            model: agnes,
+            options: opts
+        )
+        let ctxIdx = try #require(cmd.arguments.firstIndex(of: "-c"))
+        #expect(cmd.arguments[ctxIdx + 1] == "131072")
+        let pleIdx = try #require(cmd.arguments.firstIndex(of: "--ple"))
+        #expect(cmd.arguments[pleIdx + 1].hasSuffix("/Agnes-3.1-Pro-PLE-Q8_0.gguf"))
+        let otIdx = try #require(cmd.arguments.firstIndex(of: "-ot"))
+        #expect(cmd.arguments[otIdx + 1] == "per_layer_token_embd.weight=CPU")
+        #expect(cmd.arguments.contains("--mmproj"))
+
+        // 2. Agnes reasoning_effort normalization prevents HTTP 400 ("high" -> "xhigh") + generic 400 parser.
+        #expect(LocalDirectClient.normalizedLocalReasoningEffort(.high, forModelID: "Agnes-3.1-Pro-MI50-IQ4_XS") == "xhigh")
+        #expect(LocalDirectClient.normalizedLocalReasoningEffort(.max, forModelID: "Agnes-3.1-Pro-MI50-IQ4_XS") == "xhigh")
+        #expect(LocalDirectClient.normalizedLocalReasoningEffort(.medium, forModelID: "Agnes-3.1-Pro-MI50-IQ4_XS") == "medium")
+        #expect(LocalDirectClient.normalizedLocalReasoningEffort(.low, forModelID: "Agnes-3.1-Pro-MI50-IQ4_XS") == "low")
+        #expect(LocalDirectClient.normalizedLocalReasoningEffort(.high, forModelID: "Qwen4-35B-A3B") == "high")
+
+        let ep = LocalEndpointConfig(
+            engineID: .llamaCpp,
+            baseURL: URL(string: "http://127.0.0.1:8080/v1")!,
+            dialect: .openAI,
+            modelID: "Agnes-3.1-Pro-MI50-IQ4_XS",
+            thinkingEffort: .high
+        )
+        let req = try LocalDirectClient.buildURLRequest(
+            endpoint: ep,
+            messages: [LocalChatMessage(role: .user, content: "hi")]
+        )
+        let bodyData = try #require(req.httpBody)
+        let rawObj = try JSONSerialization.jsonObject(with: bodyData)
+        let json = try #require(rawObj as? [String: Any])
+        #expect(json["reasoning_effort"] as? String == "xhigh")
+
+        let errMsg = #"{"error":{"code":400,"message":"reasoning_effort \"high\" is not supported by the chat template, supported levels: low, medium, xhigh"}}"#
+        #expect(LocalDirectClient.supportedReasoningEffortFallback(fromErrorMessage: errMsg, requested: "high") == "xhigh")
+        let errLimited = #"reasoning_effort "high" is not supported by the chat template, supported levels: low, medium"#
+        #expect(LocalDirectClient.supportedReasoningEffortFallback(fromErrorMessage: errLimited, requested: "high") == "medium")
+
+        // 3. Background local routing must NEVER pick an unloaded model on an idle daemon like oMLX.
+        let idleOMLX = EngineStatus(
+            descriptor: .descriptor(for: .omlx),
+            isInstalled: true,
+            state: .running,
+            activePort: 8000,
+            loadedModelIDs: [],
+            availableModelIDs: ["DeepSeek-V4.1-Flash-1214-oQ2h-177GB-Abliterated-MLX", "Nanbeige4.3-3B-oQ8e"]
+        )
+        let liveLlama = EngineStatus(
+            descriptor: .descriptor(for: .llamaCpp),
+            isInstalled: true,
+            state: .running,
+            activePort: 8080,
+            loadedModelIDs: ["Agnes-3.1-Pro-MI50-IQ4_XS"],
+            loadedModelMemoryBytes: ["Agnes-3.1-Pro-MI50-IQ4_XS": 138_000_000_000],
+            availableModelIDs: ["Agnes-3.1-Pro-MI50-IQ4_XS"]
+        )
+        #expect(LocalEngineController.loadedChatModelID(for: idleOMLX) == nil)
+        #expect(LocalEngineController.loadedChatModelID(for: liveLlama) == "Agnes-3.1-Pro-MI50-IQ4_XS")
+        let routes = LocalEngineController.preferredLoadedLocalRoutes(from: [idleOMLX, liveLlama])
+        #expect(routes.count == 1)
+        #expect(routes.first?.engine.id == .llamaCpp)
+        #expect(routes.first?.modelID == "Agnes-3.1-Pro-MI50-IQ4_XS")
+
+        // 4. External single-model process verification matches exact server binaries and rejects unrelated processes.
+        #expect(LocalEngineController.processMatchesEngine(comm: "/Users/alexstudio/.local/bin/llama-server", args: "llama-server -m agnes.gguf", engineID: .llamaCpp))
+        #expect(!LocalEngineController.processMatchesEngine(comm: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", args: "Google Chrome", engineID: .llamaCpp))
+        #expect(!LocalEngineController.processMatchesEngine(comm: "python3", args: "python3 -m http.server 8080", engineID: .llamaCpp))
+        #expect(!LocalEngineController.processMatchesEngine(comm: "omlx-server", args: "omlx-server", engineID: .omlx))
     }
 }

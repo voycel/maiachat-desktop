@@ -631,12 +631,11 @@ private struct LiveArchonHostBridge: ArchonHostBridge {
             if let fastSpecialist = app.studioStore.specialistRoute(for: .fastUtility) {
                 appendTarget(fastSpecialist)
             }
-            // Prefer a live local engine for zero-cost, ultra-low-latency Tier-1 triage.
-            for live in app.engineStore.liveEngines {
-                let model = app.engineStore.defaultModelID(for: live)
-                if !model.isEmpty {
-                    appendTarget(.localEngine(engineID: live.id, modelID: model))
-                }
+            // Prefer an ALREADY-LOADED live local model for zero-cost, ultra-low-latency Tier-1 triage.
+            // Never pick an unloaded model from an idle daemon (e.g. oMLX with 0 loaded models), which would
+            // silently trigger a surprise cold-load of a huge weights file on top of the user's active model.
+            for loaded in app.engineStore.liveEnginesWithLoadedChatModels {
+                appendTarget(.localEngine(engineID: loaded.engine.id, modelID: loaded.modelID))
             }
             // Fall back to a connected Google Colab GPU chat runtime if available.
             if app.colabStore.isConnected {
@@ -705,8 +704,8 @@ private struct LiveArchonHostBridge: ArchonHostBridge {
                     app.studioStore.orchestratorRoute,
                     app.studioStore.primaryRoute,
                     liveColabTarget,
-                    app.engineStore.liveEngines.first.map {
-                        .localEngine(engineID: $0.id, modelID: app.engineStore.defaultModelID(for: $0))
+                    app.engineStore.liveEnginesWithLoadedChatModels.first.map {
+                        .localEngine(engineID: $0.engine.id, modelID: $0.modelID)
                     },
                 ]
                 for case let target? in defaults {

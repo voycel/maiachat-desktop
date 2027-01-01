@@ -204,6 +204,18 @@ final class LocalEngineStore {
         return descriptor.repoURL ?? descriptor.websiteURL
     }
 
+    /// Strictly returns an already-loaded chat-capable model ID for `engine` (never an unloaded on-disk model).
+    func loadedChatModelID(for engine: EngineStatus) -> String? {
+        LocalEngineController.loadedChatModelID(for: engine)
+    }
+
+    /// Live local engines that currently have a chat-capable model resident in RAM, lightest footprint first.
+    /// Background automation (Archon triage, compaction, watchdogs) must use this so idle multi-model daemons
+    /// like oMLX never cold-load a huge unloaded model unexpectedly.
+    var liveEnginesWithLoadedChatModels: [(engine: EngineStatus, modelID: String)] {
+        LocalEngineController.preferredLoadedLocalRoutes(from: liveEngines)
+    }
+
     func defaultModelID(for engine: EngineStatus) -> String {
         if let preferred = LocalEngineController.preferredChatModelID(for: engine) {
             return preferred
@@ -470,10 +482,17 @@ final class LocalEngineStore {
         }
     }
 
-    /// Ejects every loaded model across all live local engines to immediately reclaim unified memory.
+    /// Ejects every loaded or mid-load model across all live local engines to immediately reclaim unified memory.
     func unloadAllModels() async {
-        let pairs: [(engineID: EngineID, modelID: String)] = liveEngines.flatMap { engine in
-            engine.loadedModelIDs.map { (engine.id, $0) }
+        var seen = Set<String>()
+        var pairs: [(engineID: EngineID, modelID: String)] = []
+        for engine in liveEngines {
+            for modelID in engine.loadedModelIDs + engine.loadingModelIDs {
+                let key = Self.modelActionKey(modelID, on: engine.id)
+                if seen.insert(key).inserted {
+                    pairs.append((engine.id, modelID))
+                }
+            }
         }
         guard !pairs.isEmpty else { return }
         error = nil

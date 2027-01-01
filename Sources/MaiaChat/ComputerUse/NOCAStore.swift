@@ -104,6 +104,12 @@ final class NOCAStore {
         if let compatibleStudio = studioCandidates.compactMap({ $0 }).first(where: Self.isNOCAHTTPCompatible) {
             return compatibleStudio
         }
+        if let loaded = boundApp?.engineStore.liveEnginesWithLoadedChatModels.first {
+            return .localEngine(
+                engineID: loaded.engine.id,
+                modelID: loaded.modelID
+            )
+        }
         if let firstLive = boundApp?.engineStore.liveEngines.first {
             return .localEngine(
                 engineID: firstLive.id,

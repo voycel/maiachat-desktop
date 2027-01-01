@@ -1433,7 +1433,7 @@ public actor LocalDirectClient {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let request = try Self.buildURLRequest(
+                    let initialRequest = try Self.buildURLRequest(
                         endpoint: endpoint,
                         messages: messages,
                         tools: tools,
@@ -1444,21 +1444,62 @@ public actor LocalDirectClient {
                         priceLimit: priceLimit
                     )
                     let startTime = CFAbsoluteTimeGetCurrent()
-                    let (bytes, response) = try await session.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
+                    var (bytes, response) = try await session.bytes(for: initialRequest)
+                    guard var http = response as? HTTPURLResponse else {
                         throw LocalDirectClientError.httpError(status: 0, message: "No HTTP response.")
                     }
-                    guard (200..<300).contains(http.statusCode) else {
+                    if !(200..<300).contains(http.statusCode) {
                         var body = Data()
                         for try await byte in bytes {
                             body.append(byte)
                             if body.count > 32_768 { break }
                         }
                         let msg = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                        throw LocalDirectClientError.httpError(
-                            status: http.statusCode,
-                            message: msg.isEmpty ? HTTPURLResponse.localizedString(forStatusCode: http.statusCode) : msg
-                        )
+
+                        // Auto-recover from local chat-template reasoning_effort mismatches (e.g. "high" rejected
+                        // when a template supports "low, medium, xhigh") with one clean retry before failing.
+                        let resolvedThinking = thinkingEffort ?? endpoint.thinkingEffort ?? .auto
+                        if http.statusCode == 400,
+                           endpoint.isLocalEndpoint,
+                           let sentEffort = Self.normalizedLocalReasoningEffort(resolvedThinking, forModelID: endpoint.modelID),
+                           let fallbackEffort = Self.supportedReasoningEffortFallback(fromErrorMessage: msg, requested: sentEffort),
+                           fallbackEffort != sentEffort {
+                            let retryRequest = try Self.buildURLRequest(
+                                endpoint: endpoint,
+                                messages: messages,
+                                tools: tools,
+                                temperature: temperature,
+                                maxTokens: maxTokens,
+                                systemPrompt: systemPrompt,
+                                thinkingEffort: thinkingEffort,
+                                priceLimit: priceLimit,
+                                reasoningEffortOverride: fallbackEffort
+                            )
+                            let (retryBytes, retryResp) = try await session.bytes(for: retryRequest)
+                            guard let retryHTTP = retryResp as? HTTPURLResponse else {
+                                throw LocalDirectClientError.httpError(status: 0, message: "No HTTP response.")
+                            }
+                            if (200..<300).contains(retryHTTP.statusCode) {
+                                bytes = retryBytes
+                                http = retryHTTP
+                            } else {
+                                var retryBody = Data()
+                                for try await byte in retryBytes {
+                                    retryBody.append(byte)
+                                    if retryBody.count > 32_768 { break }
+                                }
+                                let retryMsg = String(decoding: retryBody, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                                throw LocalDirectClientError.httpError(
+                                    status: retryHTTP.statusCode,
+                                    message: retryMsg.isEmpty ? HTTPURLResponse.localizedString(forStatusCode: retryHTTP.statusCode) : retryMsg
+                                )
+                            }
+                        } else {
+                            throw LocalDirectClientError.httpError(
+                                status: http.statusCode,
+                                message: msg.isEmpty ? HTTPURLResponse.localizedString(forStatusCode: http.statusCode) : msg
+                            )
+                        }
                     }
 
                     var firstTokenTime: CFAbsoluteTime?
@@ -2511,7 +2552,8 @@ public actor LocalDirectClient {
         maxTokens: Int? = nil,
         systemPrompt: String? = nil,
         thinkingEffort: LocalThinkingEffort? = nil,
-        priceLimit: CloudPriceLimit? = nil
+        priceLimit: CloudPriceLimit? = nil,
+        reasoningEffortOverride: String? = nil
     ) throws -> URLRequest {
         switch endpoint.dialect {
         case .anthropic:
@@ -2532,7 +2574,8 @@ public actor LocalDirectClient {
                 maxTokens: maxTokens,
                 systemPrompt: systemPrompt,
                 thinkingEffort: thinkingEffort,
-                priceLimit: priceLimit
+                priceLimit: priceLimit,
+                reasoningEffortOverride: reasoningEffortOverride
             )
         case .maiaCloudChat:
             if endpoint.usesMaiaExternalAPIKey {
@@ -2697,6 +2740,74 @@ public actor LocalDirectClient {
         return req
     }
 
+    /// Maps MaiaChat's UI thinking effort to the wire `reasoning_effort` string supported by a local model.
+    /// Agnes 3.1 Pro's Jinja chat template strictly accepts `low`, `medium`, or `xhigh` (rejecting `high`/`max`).
+    public static func normalizedLocalReasoningEffort(
+        _ effort: LocalThinkingEffort,
+        forModelID modelID: String
+    ) -> String? {
+        switch effort {
+        case .auto, .off:
+            return nil
+        case .low, .medium, .high, .max:
+            let lower = modelID.lowercased()
+            if lower.contains("agnes") {
+                switch effort {
+                case .low: return "low"
+                case .medium: return "medium"
+                case .high, .max: return "xhigh"
+                case .auto, .off: return nil
+                }
+            }
+            return effort.rawValue
+        }
+    }
+
+    /// Parses a local server's HTTP 400 message advertising supported `reasoning_effort` levels
+    /// (e.g. `supported levels: low, medium, xhigh`) and selects the closest valid fallback.
+    public static func supportedReasoningEffortFallback(
+        fromErrorMessage message: String,
+        requested: String
+    ) -> String? {
+        let lower = message.lowercased()
+        guard lower.contains("reasoning_effort"),
+              let range = lower.range(of: "supported levels:") ?? lower.range(of: "supported types are") else {
+            return nil
+        }
+        let tail = String(lower[range.upperBound...])
+        let stopIndex = tail.firstIndex(where: { $0 == "\"" || $0 == "}" || $0 == "\n" || $0 == "." }) ?? tail.endIndex
+        let rawList = String(tail[..<stopIndex])
+        let allowed = rawList
+            .replacingOccurrences(of: " and ", with: ",")
+            .split(separator: ",")
+            .map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: "(default)", with: "")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " '\"`()"))
+            }
+            .filter { !$0.isEmpty }
+        guard !allowed.isEmpty else { return nil }
+
+        let req = requested.lowercased()
+        let preferenceOrder: [String]
+        switch req {
+        case "max", "xhigh":
+            preferenceOrder = ["xhigh", "max", "high", "medium", "low"]
+        case "high":
+            preferenceOrder = ["xhigh", "high", "max", "medium", "low"]
+        case "medium":
+            preferenceOrder = ["medium", "low", "high", "xhigh"]
+        case "low":
+            preferenceOrder = ["low", "medium", "high", "xhigh"]
+        default:
+            preferenceOrder = ["medium", "low", "high", "xhigh"]
+        }
+        for candidate in preferenceOrder where allowed.contains(candidate) {
+            return candidate
+        }
+        return allowed.first
+    }
+
     private static func buildOpenAIRequest(
         endpoint: LocalEndpointConfig,
         messages: [LocalChatMessage],
@@ -2705,7 +2816,8 @@ public actor LocalDirectClient {
         maxTokens: Int?,
         systemPrompt: String?,
         thinkingEffort: LocalThinkingEffort? = nil,
-        priceLimit: CloudPriceLimit? = nil
+        priceLimit: CloudPriceLimit? = nil,
+        reasoningEffortOverride: String? = nil
     ) throws -> URLRequest {
         let baseStr = endpoint.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let urlStr = baseStr.hasSuffix("/v1") ? "\(baseStr)/chat/completions" : "\(baseStr)/v1/chat/completions"
@@ -2777,7 +2889,10 @@ public actor LocalDirectClient {
                 body["chat_template_kwargs"] = ["enable_thinking": false]
                 if isOllama { body["think"] = false }
             case .low, .medium, .high, .max:
-                body["reasoning_effort"] = resolvedThinking.rawValue
+                if let wireEffort = reasoningEffortOverride
+                    ?? Self.normalizedLocalReasoningEffort(resolvedThinking, forModelID: endpoint.modelID) {
+                    body["reasoning_effort"] = wireEffort
+                }
                 body["chat_template_kwargs"] = ["enable_thinking": true]
                 if isOllama { body["think"] = true }
             }
