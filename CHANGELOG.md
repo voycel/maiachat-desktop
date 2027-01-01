@@ -4,6 +4,15 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.14] - 2027-01-01 (Build 30)
+
+### Fixed
+- **Eliminated 100% CPU Main-Thread Freeze / Spinning Beachball on Launch in Code Studio (`ArchonStore`, `WorkspaceStudioStore+Archon`):**
+  - Fixed an infinite SwiftUI `@Observable` render feedback loop where `WorkspaceStudioView.centerChatPane` called `ArchonStore.discoveryOffer(for:)` during `body` evaluation while `config.offerInlineDelegate` was enabled, and `discoveryOffer(for:)` unconditionally wrote to `@ObservationTracked var watchedSessions` via `refreshWatchedSessionsIfStale()`.
+  - Made `ArchonStore.discoveryOffer(for:)` completely side-effect-free and `O(1)` by computing a pure single-session snapshot via `WorkspaceStudioStore.watchedSessionSnapshot(for:)` instead of mutating `watchedSessions` or rescanning all sessions and cloud tasks on every SwiftUI frame.
+  - Added equality guards in `ArchonStore.refreshWatchedSessions()` and `recomputeUnreadDigest()`, and replaced `Date()` with deterministic task timestamps in `watchedSessionSnapshots(cloudApprovals:)` so unchanged refreshes never trigger redundant SwiftUI view invalidations.
+  - Added `ArchonStoreObservationTests` verifying with `withObservationTracking` that `discoveryOffer(for:)` triggers zero `@Observable` invalidations across repeated render passes and `refreshWatchedSessions()` is idempotent when state has not changed.
+
 ## [2.3.13] - 2026-12-30 (Build 29)
 
 ### Fixed

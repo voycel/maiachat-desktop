@@ -549,66 +549,81 @@ extension WorkspaceStudioStore {
 
     // MARK: - Unified Archon Session Snapshots & Background Actions
 
+    /// Produces a normalized Archon snapshot for a single local Code Studio session without scanning other sessions or cloud tasks.
+    func watchedSessionSnapshot(for session: LocalSession) -> WatchedSessionSnapshot {
+        let rt = sessionRuntimes[session.id]
+        let isFg = session.id == activeSessionID
+        let liveMsgs = rt?.messages ?? (isFg ? messages : session.messages)
+        let status = sessionStatus(for: session)
+        let liveApproval = rt?.pendingApproval ?? (isFg ? pendingApproval : nil)
+        let watchedApproval: WatchedPendingApproval? = liveApproval.map { pending in
+            WatchedPendingApproval(
+                toolCallID: pending.request.toolCallID,
+                toolName: pending.request.toolName,
+                summary: pending.request.summary,
+                argumentsJSON: pending.request.argumentsJSON,
+                isMutating: pending.request.isMutating
+            )
+        }
+        let projectName: String = {
+            if session.executionTarget == .maiaCloud,
+               let pid = session.cloudProjectID,
+               let proj = cloudProjects.first(where: { $0.id == pid }) {
+                return proj.name
+            }
+            if let wp = session.workspacePath, !wp.isEmpty {
+                return URL(fileURLWithPath: wp).lastPathComponent
+            }
+            return "Code Studio"
+        }()
+        let excerpts = liveMsgs.suffix(12).map { m in
+            WatchedSessionMessageExcerpt(
+                role: m.role.rawValue,
+                authorLabel: m.authorLabel,
+                content: m.content,
+                createdAt: m.createdAt
+            )
+        }
+        let branch = session.workspacePath.flatMap { workspaceBranches[$0] }
+        return WatchedSessionSnapshot(
+            id: session.id,
+            title: session.title,
+            projectName: projectName,
+            workspacePath: session.workspacePath,
+            source: session.executionTarget == .maiaCloud ? .maiaCloud : .localStudio,
+            status: status,
+            pinned: session.pinned,
+            lastStoppedAt: rt?.lastStoppedAt ?? session.lastStoppedAt ?? session.updatedAt,
+            updatedAt: session.updatedAt,
+            lastError: rt?.error ?? session.lastError,
+            lastSenderIsArchon: session.lastSenderIsArchon,
+            modelLabel: rt?.currentRouteLabel ?? session.routeLabel ?? session.modelID,
+            pendingApproval: watchedApproval,
+            recentMessages: excerpts,
+            gitBranch: branch
+        )
+    }
+
+    private static func parseCloudTaskDate(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = fractional.date(from: raw) { return d }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: raw)
+    }
+
     /// Produces normalized snapshots of all Local Code Studio sessions + MaiaChat Cloud autonomous tasks for Archon.
     func watchedSessionSnapshots(cloudApprovals: [Approval] = []) -> [WatchedSessionSnapshot] {
         var snapshots: [WatchedSessionSnapshot] = []
         var coveredCloudTaskKeys: Set<String> = []
 
         for session in sessions {
-            let rt = sessionRuntimes[session.id]
-            let isFg = session.id == activeSessionID
-            let liveMsgs = rt?.messages ?? (isFg ? messages : session.messages)
-            let status = sessionStatus(for: session)
-            let liveApproval = rt?.pendingApproval ?? (isFg ? pendingApproval : nil)
-            let watchedApproval: WatchedPendingApproval? = liveApproval.map { pending in
-                WatchedPendingApproval(
-                    toolCallID: pending.request.toolCallID,
-                    toolName: pending.request.toolName,
-                    summary: pending.request.summary,
-                    argumentsJSON: pending.request.argumentsJSON,
-                    isMutating: pending.request.isMutating
-                )
-            }
-            let projectName: String = {
-                if session.executionTarget == .maiaCloud,
-                   let pid = session.cloudProjectID,
-                   let proj = cloudProjects.first(where: { $0.id == pid }) {
-                    return proj.name
-                }
-                if let wp = session.workspacePath, !wp.isEmpty {
-                    return URL(fileURLWithPath: wp).lastPathComponent
-                }
-                return "Code Studio"
-            }()
             if let key = session.cloudTaskKey, !key.isEmpty {
                 coveredCloudTaskKeys.insert(key)
             }
-            let excerpts = liveMsgs.suffix(12).map { m in
-                WatchedSessionMessageExcerpt(
-                    role: m.role.rawValue,
-                    authorLabel: m.authorLabel,
-                    content: m.content,
-                    createdAt: m.createdAt
-                )
-            }
-            let branch = session.workspacePath.flatMap { workspaceBranches[$0] }
-            snapshots.append(WatchedSessionSnapshot(
-                id: session.id,
-                title: session.title,
-                projectName: projectName,
-                workspacePath: session.workspacePath,
-                source: session.executionTarget == .maiaCloud ? .maiaCloud : .localStudio,
-                status: status,
-                pinned: session.pinned,
-                lastStoppedAt: rt?.lastStoppedAt ?? session.lastStoppedAt ?? session.updatedAt,
-                updatedAt: session.updatedAt,
-                lastError: rt?.error ?? session.lastError,
-                lastSenderIsArchon: session.lastSenderIsArchon,
-                modelLabel: rt?.currentRouteLabel ?? session.routeLabel ?? session.modelID,
-                pendingApproval: watchedApproval,
-                recentMessages: excerpts,
-                gitBranch: branch
-            ))
+            snapshots.append(watchedSessionSnapshot(for: session))
         }
 
         // Also surface any MaiaChat Cloud autonomous tasks that aren't already mirrored as a local session
@@ -644,6 +659,12 @@ extension WorkspaceStudioStore {
             if let out = task.finalOutput ?? task.progressSummary ?? task.errorMessage, !out.isEmpty {
                 excerpts.append(WatchedSessionMessageExcerpt(role: "assistant", authorLabel: task.modelId, content: out))
             }
+            let deterministicDate =
+                Self.parseCloudTaskDate(task.completedAt)
+                ?? Self.parseCloudTaskDate(task.lastActivityAt)
+                ?? Self.parseCloudTaskDate(task.startedAt)
+                ?? Self.parseCloudTaskDate(task.createdAt)
+                ?? .distantPast
             snapshots.append(WatchedSessionSnapshot(
                 id: "cloud:\(task.taskKey)",
                 title: task.displayTitle,
@@ -652,8 +673,8 @@ extension WorkspaceStudioStore {
                 source: .maiaCloud,
                 status: mappedStatus,
                 pinned: false,
-                lastStoppedAt: Date(),
-                updatedAt: Date(),
+                lastStoppedAt: deterministicDate,
+                updatedAt: deterministicDate,
                 lastError: task.errorMessage,
                 lastSenderIsArchon: false,
                 modelLabel: task.modelId,

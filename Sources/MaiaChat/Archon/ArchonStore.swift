@@ -99,7 +99,10 @@ final class ArchonStore {
 
     func refreshWatchedSessions() {
         guard let app = boundApp else { return }
-        watchedSessions = app.studioStore.watchedSessionSnapshots(cloudApprovals: app.approvals)
+        let next = app.studioStore.watchedSessionSnapshots(cloudApprovals: app.approvals)
+        if watchedSessions != next {
+            watchedSessions = next
+        }
         recomputeUnreadDigest()
     }
 
@@ -109,21 +112,23 @@ final class ArchonStore {
         persist()
     }
 
+    /// Pure, side-effect-free lookup safe to invoke during SwiftUI `body` evaluation.
+    /// Never mutates `@Observable` properties so `WorkspaceStudioView` cannot enter a render feedback loop.
     func discoveryOffer(for session: LocalSession?) -> ArchonDiscoveryOffer? {
         guard let session, config.offerInlineDelegate else { return nil }
-        refreshWatchedSessionsIfStale()
-        guard let snap = watchedSessions.first(where: { $0.id == session.id }) else { return nil }
+        let snap: WatchedSessionSnapshot?
+        if let app = boundApp {
+            snap = app.studioStore.watchedSessionSnapshot(for: session)
+        } else {
+            snap = watchedSessions.first(where: { $0.id == session.id })
+        }
+        guard let snap else { return nil }
         return SymbolicPolicyEvaluator.matchInlineOffer(
             for: snap,
             config: config,
             trustMatrix: trustMatrix,
             policies: policies
         )
-    }
-
-    private func refreshWatchedSessionsIfStale() {
-        guard let app = boundApp else { return }
-        watchedSessions = app.studioStore.watchedSessionSnapshots(cloudApprovals: app.approvals)
     }
 
     /// Event-driven wakeup fired directly by Code Studio on approval request, failure, or run completion.
@@ -568,10 +573,13 @@ final class ArchonStore {
     }
 
     private func recomputeUnreadDigest() {
-        unreadDigest = ArchonSupervisionKernel.computeUnreadDigest(
+        let next = ArchonSupervisionKernel.computeUnreadDigest(
             receipts: receipts,
             lastReadAt: runtime.lastReadAt
         )
+        if unreadDigest != next {
+            unreadDigest = next
+        }
     }
 
     private func persist() {
