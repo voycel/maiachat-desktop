@@ -528,7 +528,9 @@ public actor LocalEngineScanner {
             }
             return list
         case .gguf:
-            return [.llamaCpp, .mlxServe, .ollama, .lmstudio, .unsloth, .tensorfold, .strata, .magnitude]
+            // Raw .gguf files on disk cannot be loaded directly by Ollama (which requires imported
+            // Ollama registry tags via `/api/tags`) or mlx-serve (MLX safetensors only).
+            return [.llamaCpp, .strata, .lmstudio, .unsloth, .tensorfold, .magnitude]
         case .stq:
             return [.sushi]
         case .dankattn:

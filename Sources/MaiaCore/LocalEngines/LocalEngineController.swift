@@ -1057,7 +1057,14 @@ public actor LocalEngineController {
 
         default:
             // Single-model managed servers (MLX-Serve, Splash, Qwegn, TensorFold, Rapid-MLX, llama.cpp, DankAttn, Strata)
-            _ = try await startEngine(descriptor, model: model, options: options)
+            let started = try await startEngine(descriptor, model: model, options: options)
+            if !started.isLive {
+                let recentTail = logs(for: engineID).suffix(3).map(\.line).joined(separator: " | ")
+                let reason = recentTail.isEmpty
+                    ? "Server did not become healthy on :\(started.effectivePort)."
+                    : recentTail
+                throw EngineControllerError.processLaunchFailed(engineID, reason)
+            }
         }
     }
 

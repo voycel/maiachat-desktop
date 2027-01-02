@@ -87,9 +87,39 @@ public enum DesktopInferenceService {
                                      preferAnthropic: Bool, thinking: LocalThinkingEffort) throws -> LocalEndpointConfig {
         guard let engine, engine.id == id, engine.isLive else {
             let name = EngineDescriptor.descriptor(for: id).displayName
+            let targetHint = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !targetHint.isEmpty {
+                throw LocalDirectClientError.invalidEndpoint("\(name) is not running. Click Load on '\(targetHint)' in the Model Picker or Local Engines to start it.")
+            }
             throw LocalDirectClientError.invalidEndpoint("\(name) is not running. Start it in Local Engines or pick another model.")
         }
         let chosen = modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallback() : modelID
+        // Catalog-backed multi-model daemons strictly serve models registered in their own catalog.
+        // Fail fast with an actionable message instead of sending an invalid ID that returns HTTP 404.
+        if id == .ollama || id == .omlx || id == .lmstudio {
+            let catalogIDs = engine.loadedModelIDs + engine.availableModelIDs
+            let mustValidate = (id == .ollama) || !catalogIDs.isEmpty
+            if mustValidate {
+                let needle = chosen.lowercased()
+                let matched = catalogIDs.contains { candidate in
+                    let lower = candidate.lowercased()
+                    if lower == needle { return true }
+                    if id == .ollama && !needle.contains(":") && lower == "\(needle):latest" { return true }
+                    return false
+                }
+                if !matched {
+                    let name = engine.descriptor.displayName
+                    if catalogIDs.isEmpty {
+                        throw LocalDirectClientError.invalidEndpoint(
+                            "\(name) has no models installed. Load '\(chosen)' on its compatible engine (such as llama.cpp for GGUF) or pick another model."
+                        )
+                    }
+                    throw LocalDirectClientError.invalidEndpoint(
+                        "Model '\(chosen)' is not installed in \(name). Pick an installed model or load it on its compatible engine (such as llama.cpp for GGUF)."
+                    )
+                }
+            }
+        }
         return LocalEndpointConfig(engine: engine, modelID: chosen, preferAnthropicDialect: preferAnthropic,
                                    thinkingEffort: thinking)
     }

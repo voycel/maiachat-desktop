@@ -987,4 +987,61 @@ struct LocalEngineCatalogTests {
         #expect(!LocalEngineController.processMatchesEngine(comm: "python3", args: "python3 -m http.server 8080", engineID: .llamaCpp))
         #expect(!LocalEngineController.processMatchesEngine(comm: "omlx-server", args: "omlx-server", engineID: .omlx))
     }
+
+    @Test func rawGGUFExcludesOllamaAndCatalogEnginesRejectUninstalledModels() throws {
+        // Raw .gguf files must prefer llama.cpp and never claim Ollama or mlx-serve can load them directly.
+        let ggufEngines = LocalEngineScanner.compatibleEngines(for: .gguf, name: "Agnes-3.1-Pro-MI50-96G-IQ4_XS")
+        #expect(ggufEngines.first == .llamaCpp)
+        #expect(!ggufEngines.contains(.ollama))
+        #expect(!ggufEngines.contains(.mlxServe))
+
+        // Empty Ollama daemon must reject raw GGUF model IDs upfront instead of sending a doomed HTTP 404 request.
+        let emptyOllama = EngineStatus(
+            descriptor: .descriptor(for: .ollama),
+            isInstalled: true,
+            state: .running,
+            activePort: 11434,
+            loadedModelIDs: [],
+            availableModelIDs: []
+        )
+        #expect(throws: LocalDirectClientError.self) {
+            _ = try DesktopInferenceService.localEndpoint(
+                engine: emptyOllama,
+                id: .ollama,
+                modelID: "Agnes-3.1-Pro-MI50-96G-IQ4_XS",
+                fallback: "default",
+                preferAnthropic: false,
+                thinking: .medium
+            )
+        }
+
+        // Populated Ollama daemon rejects unknown models and accepts installed tags (including `:latest` shorthand).
+        let populatedOllama = EngineStatus(
+            descriptor: .descriptor(for: .ollama),
+            isInstalled: true,
+            state: .running,
+            activePort: 11434,
+            loadedModelIDs: [],
+            availableModelIDs: ["llama3.3:latest", "qwen3:32b"]
+        )
+        #expect(throws: LocalDirectClientError.self) {
+            _ = try DesktopInferenceService.localEndpoint(
+                engine: populatedOllama,
+                id: .ollama,
+                modelID: "Agnes-3.1-Pro-MI50-96G-IQ4_XS",
+                fallback: "llama3.3:latest",
+                preferAnthropic: false,
+                thinking: .medium
+            )
+        }
+        let resolvedShorthand = try DesktopInferenceService.localEndpoint(
+            engine: populatedOllama,
+            id: .ollama,
+            modelID: "llama3.3",
+            fallback: "llama3.3:latest",
+            preferAnthropic: false,
+            thinking: .medium
+        )
+        #expect(resolvedShorthand.modelID == "llama3.3")
+    }
 }

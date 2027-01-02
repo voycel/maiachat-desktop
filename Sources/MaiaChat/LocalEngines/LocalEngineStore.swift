@@ -216,7 +216,18 @@ final class LocalEngineStore {
         LocalEngineController.preferredLoadedLocalRoutes(from: liveEngines)
     }
 
-    func defaultModelID(for engine: EngineStatus) -> String {
+    /// Engines whose HTTP API strictly serves models registered in their own server catalog
+    /// (e.g. Ollama `/api/tags`, oMLX `/v1/models`, LM Studio `/v1/models`) rather than raw file paths.
+    static func usesServerCatalogOnly(_ engineID: EngineID) -> Bool {
+        switch engineID {
+        case .ollama, .omlx, .lmstudio: true
+        default: false
+        }
+    }
+
+    /// Returns a chat-capable model ID actually servable by `engine`, or `nil` if a catalog-backed
+    /// daemon (such as Ollama with 0 pulled models) has no models installed.
+    func resolvedDefaultModelID(for engine: EngineStatus) -> String? {
         if let preferred = LocalEngineController.preferredChatModelID(for: engine) {
             return preferred
         }
@@ -226,12 +237,17 @@ final class LocalEngineStore {
         if let availChat = engine.availableModelIDs.first(where: Self.isChatCapableModelID) {
             return availChat
         }
-        if let diskChat = models.first(where: {
-            $0.compatibleEngines.contains(engine.id) && !$0.isDraftModel && Self.isChatCapableModelID($0.name)
-        }) {
+        if !Self.usesServerCatalogOnly(engine.id),
+           let diskChat = models.first(where: {
+               $0.compatibleEngines.contains(engine.id) && !$0.isDraftModel && Self.isChatCapableModelID($0.name)
+           }) {
             return diskChat.id
         }
-        return "default"
+        return nil
+    }
+
+    func defaultModelID(for engine: EngineStatus) -> String {
+        resolvedDefaultModelID(for: engine) ?? "default"
     }
 
     // MARK: - Monitoring & Scanning

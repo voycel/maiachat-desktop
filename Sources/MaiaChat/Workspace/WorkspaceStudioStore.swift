@@ -1504,25 +1504,48 @@ final class WorkspaceStudioStore {
                 let chatModels = availableChatModels(for: status)
                 let allModels = availableModels(for: status)
                 let chosen = selectedModelID ?? ""
-                if chosen.isEmpty || MediaFamily.identify(chosen) != .unknown
-                    || (!allModels.isEmpty && !allModels.contains(chosen))
-                    || (allModels.isEmpty && !chatModels.isEmpty && !LocalEngineStore.isChatCapableModelID(chosen)) {
-                    let resolved = LocalEngineController.preferredChatModelID(for: status)
-                        ?? chatModels.first
-                        ?? allModels.first
-                    selectedModelID = resolved
-                    primaryRoute = resolved.map { .localEngine(engineID: currentID, modelID: $0) }
-                } else if primaryRoute == nil {
-                    primaryRoute = .localEngine(engineID: currentID, modelID: chosen)
+                let catalogOnly = LocalEngineStore.usesServerCatalogOnly(currentID)
+
+                // Repair stale/mismatched routes on empty catalog-backed daemons (e.g. Ollama with
+                // 0 installed models previously paired with a raw GGUF filename like Agnes-3.1-Pro).
+                if catalogOnly && allModels.isEmpty {
+                    if !chosen.isEmpty,
+                       let diskMatch = engineStore.models.first(where: {
+                           $0.id.caseInsensitiveCompare(chosen) == .orderedSame
+                               || $0.name.caseInsensitiveCompare(chosen) == .orderedSame
+                       }),
+                       let nativeEngine = diskMatch.preferredEngineID,
+                       nativeEngine != currentID {
+                        selectedEngineID = nativeEngine
+                        selectedModelID = diskMatch.id
+                        primaryRoute = .localEngine(engineID: nativeEngine, modelID: diskMatch.id)
+                        if selectedLogEngineID == nil { selectedLogEngineID = nativeEngine }
+                        syncActiveContextLimit(from: engineStore)
+                        return
+                    }
+                    // Otherwise fall through to pick a live engine that actually has models.
+                } else {
+                    if chosen.isEmpty || MediaFamily.identify(chosen) != .unknown
+                        || (!allModels.isEmpty && !allModels.contains(chosen))
+                        || (allModels.isEmpty && !chatModels.isEmpty && !LocalEngineStore.isChatCapableModelID(chosen)) {
+                        let resolved = LocalEngineController.preferredChatModelID(for: status)
+                            ?? chatModels.first
+                            ?? allModels.first
+                        selectedModelID = resolved
+                        primaryRoute = resolved.map { .localEngine(engineID: currentID, modelID: $0) }
+                    } else if primaryRoute == nil {
+                        primaryRoute = .localEngine(engineID: currentID, modelID: chosen)
+                    }
+                    if selectedLogEngineID == nil { selectedLogEngineID = currentID }
+                    syncActiveContextLimit(from: engineStore)
+                    return
                 }
-                if selectedLogEngineID == nil { selectedLogEngineID = currentID }
-                syncActiveContextLimit(from: engineStore)
-                return
             }
 
             // Preserve a restored/explicitly selected local engine + model during progressive engine scans
             // (or while the user's saved engine is stopped) instead of silently clobbering it.
-            if let chosen = selectedModelID, !chosen.isEmpty, MediaFamily.identify(chosen) == .unknown {
+            if let chosen = selectedModelID, !chosen.isEmpty, MediaFamily.identify(chosen) == .unknown,
+               live.first(where: { $0.id == currentID }) == nil {
                 if primaryRoute == nil {
                     primaryRoute = .localEngine(engineID: currentID, modelID: chosen)
                 }
@@ -1534,12 +1557,12 @@ final class WorkspaceStudioStore {
 
         let preferred = live.first(where: { $0.loadedModelIDs.contains(where: LocalEngineStore.isChatCapableModelID) })
             ?? live.first(where: { $0.availableModelIDs.contains(where: LocalEngineStore.isChatCapableModelID) })
-            ?? live.first
-        if let preferred {
-            let modelID = LocalEngineController.preferredChatModelID(for: preferred)
-                ?? availableChatModels(for: preferred).first
-                ?? availableModels(for: preferred).first
-                ?? engineStore.defaultModelID(for: preferred)
+            ?? live.first(where: { engineStore.resolvedDefaultModelID(for: $0) != nil })
+        if let preferred,
+           let modelID = LocalEngineController.preferredChatModelID(for: preferred)
+            ?? availableChatModels(for: preferred).first
+            ?? availableModels(for: preferred).first
+            ?? engineStore.resolvedDefaultModelID(for: preferred) {
             selectedEngineID = preferred.id
             selectedModelID = modelID
             primaryRoute = .localEngine(engineID: preferred.id, modelID: modelID)
@@ -3802,17 +3825,17 @@ final class WorkspaceStudioStore {
         }
         if let engineID = selectedEngineID,
            let status = engineStore.status(for: engineID),
-           status.isLive {
-            let modelID = selectedModelID?.isEmpty == false
-                ? selectedModelID!
-                : engineStore.defaultModelID(for: status)
-            return .localEngine(engineID: engineID, modelID: modelID)
+           status.isLive,
+           let resolvedModel = (selectedModelID?.isEmpty == false ? selectedModelID : nil)
+            ?? engineStore.resolvedDefaultModelID(for: status) {
+            return .localEngine(engineID: engineID, modelID: resolvedModel)
         }
         if let loaded = engineStore.liveEnginesWithLoadedChatModels.first {
             return .localEngine(engineID: loaded.engine.id, modelID: loaded.modelID)
         }
-        if let live = engineStore.liveEngines.first {
-            return .localEngine(engineID: live.id, modelID: engineStore.defaultModelID(for: live))
+        if let live = engineStore.liveEngines.first(where: { engineStore.resolvedDefaultModelID(for: $0) != nil }),
+           let modelID = engineStore.resolvedDefaultModelID(for: live) {
+            return .localEngine(engineID: live.id, modelID: modelID)
         }
         return nil
     }

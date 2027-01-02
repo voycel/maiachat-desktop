@@ -4,6 +4,19 @@ All notable changes to **MaiaChat Desktop** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.16] - 2027-01-02 (Build 32)
+
+### Fixed
+- **Eliminated Phantom GGUF Rows Under Empty Ollama & Fixed HTTP 404 `model not found` Routing (`LocalEngineScanner`, `LocalEngineStore`, `DesktopInferenceService`, `StudioRoutePickerView`, `WorkspaceStudioStore`, `LocalEngineHubView`, `WorkspaceStudioView`):**
+  - Removed `.ollama` and `.mlxServe` from `LocalEngineScanner.compatibleEngines(for: .gguf)` because raw `.gguf` files on disk cannot be loaded by Ollama's `/api/generate` or `/v1/chat/completions` endpoints without first importing them as Ollama registry tags.
+  - Added `LocalEngineStore.usesServerCatalogOnly(_:)` and `resolvedDefaultModelID(for:)` so catalog-backed daemons (`.ollama`, `.omlx`, `.lmstudio`) never fabricate a fake clickable model row from unrelated `~/AI-Models/gguf/` files when they have zero installed models; empty catalog daemons now show a non-clickable `"No models installed in Ollama"` status and disable the engine card's **Code** button.
+  - Added fail-fast catalog validation in `DesktopInferenceService.localEndpoint` for `.ollama`, `.omlx`, and `.lmstudio` (supporting Ollama `:latest` shorthand) and automatic route repair in `WorkspaceStudioStore.syncDefaultEngineSelection(from:)` so stale sessions pointing an empty catalog daemon at a downloaded GGUF model automatically re-target the model's native engine (e.g. `llama.cpp`).
+  - Verified `started.isLive` in `LocalEngineController.loadModel` for single-model servers so launch failures surface explicit log diagnostics instead of falsely reporting success.
+
+### Added
+- **1-Click "On Disk · Ready to Load" Section in Code Studio Model Picker (`StudioRoutePickerView`):**
+  - Surfaced downloaded chat-capable local models whose native engine is installed but currently stopped (such as `Agnes-3.1-Pro-MI50-96G-IQ4_XS` on `llama.cpp`) directly inside the Code Studio Model Picker with their native engine name, size, and a 1-click **Load** button that starts the engine with its Best Speed preset and selects it automatically.
+
 ## [2.3.15] - 2027-01-01 (Build 31)
 
 ### Fixed

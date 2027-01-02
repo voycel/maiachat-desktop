@@ -170,8 +170,32 @@ struct StudioRoutePickerPopover: View {
 
     // MARK: - Tab 1: Local Engines
 
+    private var unloadedDiskModels: [LocalModelEntry] {
+        let listedIDs = Set(
+            engineStore.liveEngines.flatMap { engine in
+                studioStore.availableModels(for: engine).map { $0.lowercased() }
+            }
+        )
+        return engineStore.models.filter { model in
+            guard model.isChatCapable, !model.isDraftModel, !model.isLoaded else { return false }
+            guard let targetEngine = model.preferredEngineID,
+                  engineStore.status(for: targetEngine)?.isInstalled == true else { return false }
+            if listedIDs.contains(model.id.lowercased()) || listedIDs.contains(model.name.lowercased()) {
+                return false
+            }
+            if !trimmedQuery.isEmpty {
+                let engineName = EngineDescriptor.descriptor(for: targetEngine).displayName
+                return model.name.localizedCaseInsensitiveContains(trimmedQuery)
+                    || model.id.localizedCaseInsensitiveContains(trimmedQuery)
+                    || engineName.localizedCaseInsensitiveContains(trimmedQuery)
+            }
+            return true
+        }
+    }
+
     private var localEnginesList: some View {
         let live = engineStore.liveEngines
+        let diskReady = unloadedDiskModels
         return VStack(spacing: 0) {
             if studioStore.executionTarget == .maiaCloud {
                 HStack(spacing: 8) {
@@ -190,7 +214,7 @@ struct StudioRoutePickerPopover: View {
                 Divider().overlay(Theme.hairline)
             }
 
-            if live.isEmpty {
+            if live.isEmpty && diskReady.isEmpty {
                 VStack(spacing: Theme.space3) {
                     Spacer()
                     Image(systemName: "cpu")
@@ -226,6 +250,23 @@ struct StudioRoutePickerPopover: View {
                 localMemoryStatusStrip
                 Divider().overlay(Theme.hairline)
 
+                if let err = engineStore.error, !err.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.danger)
+                        Text(err)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.danger)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, Theme.space3)
+                    .padding(.vertical, 6)
+                    .background(Theme.danger.opacity(0.08))
+                    Divider().overlay(Theme.hairline)
+                }
+
                 List {
                     ForEach(live) { engine in
                         let chatModels = studioStore.availableChatModels(for: engine)
@@ -235,18 +276,25 @@ struct StudioRoutePickerPopover: View {
                                 || modelID.localizedCaseInsensitiveContains(trimmedQuery)
                                 || engine.descriptor.displayName.localizedCaseInsensitiveContains(trimmedQuery)
                         }
+                        let catalogOnly = LocalEngineStore.usesServerCatalogOnly(engine.id)
+                        let shouldShowSection = !filtered.isEmpty
+                            || (trimmedQuery.isEmpty && (!allModels.isEmpty || catalogOnly))
 
-                        if trimmedQuery.isEmpty || !filtered.isEmpty {
+                        if shouldShowSection {
                             Section {
-                                if filtered.isEmpty {
-                                    let fallbackModel = engineStore.defaultModelID(for: engine)
-                                    let loaded = engine.loadedModelIDs.contains(fallbackModel)
-                                    localModelRouteRow(engine: engine, modelID: fallbackModel, loaded: loaded)
-                                } else {
+                                if !filtered.isEmpty {
                                     ForEach(filtered, id: \.self) { modelID in
                                         let loaded = engine.loadedModelIDs.contains(modelID)
                                         localModelRouteRow(engine: engine, modelID: modelID, loaded: loaded)
                                     }
+                                } else if catalogOnly {
+                                    Text("No models installed in \(engine.descriptor.displayName)")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Theme.textMuted)
+                                        .padding(.vertical, 2)
+                                } else if let fallbackModel = engineStore.resolvedDefaultModelID(for: engine) {
+                                    let loaded = engine.loadedModelIDs.contains(fallbackModel)
+                                    localModelRouteRow(engine: engine, modelID: fallbackModel, loaded: loaded)
                                 }
                             } header: {
                                 HStack(spacing: 6) {
@@ -268,9 +316,87 @@ struct StudioRoutePickerPopover: View {
                             }
                         }
                     }
+
+                    if !diskReady.isEmpty {
+                        Section {
+                            ForEach(diskReady) { model in
+                                if let targetEngine = model.preferredEngineID {
+                                    diskModelLoadRow(model: model, targetEngine: targetEngine)
+                                }
+                            }
+                        } header: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "internaldrive")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Theme.textMuted)
+                                Text("On Disk · Ready to Load")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                Spacer()
+                                Text("\(diskReady.count)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.textMuted)
+                            }
+                        }
+                    }
                 }
                 .listStyle(.inset)
             }
+        }
+    }
+
+    private func diskModelLoadRow(model: LocalModelEntry, targetEngine: EngineID) -> some View {
+        let desc = EngineDescriptor.descriptor(for: targetEngine)
+        let isLoading = engineStore.isLoadingModel(model.id, on: targetEngine)
+        let isBusy = engineStore.busyEngineIDs.contains(targetEngine)
+        let target = StudioRouteTarget.localEngine(engineID: targetEngine, modelID: model.id)
+
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.name)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack(spacing: 5) {
+                    Text(desc.displayName)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                    if model.sizeBytes > 0 {
+                        Text("· \(model.formattedSize)")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                let opts = desc.bestSpeedOptions(for: model, availableModels: engineStore.models)
+                Task {
+                    let ok = await engineStore.loadModel(model, on: targetEngine, options: opts)
+                    if ok {
+                        onSelect(target)
+                        dismiss()
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    if isLoading {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 9))
+                    }
+                    Text(isLoading ? "Loading…" : "Load")
+                        .font(.system(size: 11, weight: .medium))
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(isLoading || isBusy)
+            .help("Start \(desc.displayName) with \(model.name) and select it")
         }
     }
 

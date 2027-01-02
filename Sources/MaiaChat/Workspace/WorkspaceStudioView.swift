@@ -1084,8 +1084,8 @@ struct WorkspaceStudioView: View {
         if let route = store.primaryRoute {
             return route.shortLabel
         }
-        if let engine = activeLiveEngine {
-            let model = store.selectedModelID ?? engineStore.defaultModelID(for: engine)
+        if let engine = activeLiveEngine,
+           let model = store.selectedModelID ?? engineStore.resolvedDefaultModelID(for: engine) {
             return "\(engine.descriptor.displayName) · \(model)"
         }
         return "Choose model"

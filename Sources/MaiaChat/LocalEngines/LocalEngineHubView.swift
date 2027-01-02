@@ -504,15 +504,21 @@ struct LocalEngineHubView: View {
                     .disabled(isBusy)
                     .help("Stop \(descriptor.displayName)")
 
+                    let resolvedModelID = store.resolvedDefaultModelID(for: status)
                     Button {
-                        let modelID = store.defaultModelID(for: status)
-                        app.openInCodeStudio(engineID: status.id, modelID: modelID)
+                        if let modelID = resolvedModelID {
+                            app.openInCodeStudio(engineID: status.id, modelID: modelID)
+                        }
                     } label: {
                         Label("Code", systemImage: "chevron.left.forwardslash.chevron.right")
                             .lineLimit(1)
                     }
                     .buttonStyle(StudioPrimaryButtonStyle(controlSize: .small))
                     .fixedSize(horizontal: true, vertical: false)
+                    .disabled(resolvedModelID == nil)
+                    .help(resolvedModelID == nil
+                        ? "No models installed in \(descriptor.displayName)"
+                        : "Open \(descriptor.displayName) in Code Studio")
                 } else if status.isInstalled {
                     Button {
                         if requiresModelToStart {
